@@ -1,0 +1,25 @@
+name = "facin-mecanica"
+main = "src/server/index.ts"
+compatibility_date = "2025-04-01"
+compatibility_flags = ["nodejs_compat"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "db-mecanica"
+database_id = "a6f39a4d-fcd5-46e2-a765-d09296a50d6f"
+
+# Staging (workers.dev) — piloto, sem dado real. As vars que precisam de
+# valor real do Tales (FACIN_PIX_CHAVE, FACIN_WHATSAPP, FACIN_OWNER_PIN,
+# FACIN_JWT_SECRET) ficam AUSENTES de propósito: sem elas o código opera em
+# modo piloto e Pix/WhatsApp simplesmente não aparecem.
+[vars]
+FACIN_TENANT_ID = "default"
+FACIN_SHOP_NAME = "Oficina Piloto"
+
+# Serve o SPA (dist/) — /agendar cai no index.html via SPA fallback;
+# /api/* e /privacidade vão para o Worker primeiro.
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+run_worker_first = ["/api/*", "/privacidade"]
+not_found_handling = "single-page-application"

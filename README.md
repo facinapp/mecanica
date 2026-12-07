@@ -1,80 +1,100 @@
-# 🔧 Sistema de Gerenciamento de Oficina Mecânica
+# facin.app — Mecânica (piloto)
 
-## 📋 Sobre o Projeto
-Sistema web desenvolvido para gerenciamento de oficinas mecânicas, permitindo o controle de clientes, veículos, serviços, peças e ordens de serviço.
+Agendamento público e gestão para oficinas mecânicas, na plataforma **facin.app**.
+Uma oficina, um Worker, um D1. O cliente agenda em 3 passos, sem aplicativo e sem
+cadastro; a ordem de serviço (OS) nasce do agendamento, com placa, mecânico,
+serviços, peças e caixa do dia.
 
-## 🚀 Tecnologias Utilizadas
-- ⚛️ React
-- 📘 TypeScript
-- ⚡ Vite
-- 🎨 Material-UI (MUI)
-- 🔄 React Router DOM
-- 📅 MUI Date Pickers
-- 🌐 Axios
-- 📊 JSON Server
+> A página é da oficina — "mecânica facinho". A plataforma é **facin.app**.
+> O piloto roda em modo aberto (sem PIN, sem login); o login do dono chega na
+> Fase 2.
 
-## ✨ Funcionalidades
-- 📊 Dashboard com visão geral do sistema
-- 👥 Cadastro e gerenciamento de clientes
-- 🚗 Controle de veículos
-- 🛠️ Gestão de serviços
-- 🔧 Controle de peças
-- 📝 Gerenciamento de ordens de serviço
+## Stack
 
-## 🛠️ Pré-requisitos
-- Node.js
-- npm ou yarn
+- **Hono** + **Cloudflare Workers** + **D1** (`db-mecanica`)
+- **Preact** + **Tailwind CSS 4** (mobile-first, fundo claro quente, verde de crescimento)
+- Testes: `node --test` contra SQLite em memória, com o `schema.sql` real
 
-## 🚀 Como executar o projeto
+## Estrutura
 
-1. Clone o repositório:
-```bash
-git clone [url-do-repositorio]
+```
+src/server/
+  index.ts            Worker Hono (liga o D1, semeia, registra as rotas)
+  schema.sql          DDL apenas — clients, vehicles, services, parts,
+                      mechanics, orders, order_services, order_parts, _meta
+  seed.ts             Dados de EXEMPLO em PT-BR (piloto, nada real)
+  db.ts               Adaptador mínimo (D1 no Worker, SQLite nos testes)
+  scheduling.ts       Anti-conflito de agenda (intervalos semi-abertos)
+  lib/
+    pix.ts            BR Code + CRC16 (sem chave, nenhum código é gerado)
+    whatsapp.ts       Links wa.me (só link, sem API paga, sem bot, sem cron)
+    tenancy.ts        tenant_id em todas as queries
+    identifiers.ts    OS-1, OS-2… (contador por tenant)
+    settings.ts       Expediente padrão: seg–sáb 08:00–18:00, domingo fechado
+    orders.ts         Status da OS, baixa de estoque, caixa do dia (puras)
+    create-order.ts   Criação de OS (pública e do dono, mesma regra)
+  routes/
+    public.ts         /api/public/* — serviços, mecânicos, disponibilidade,
+                      criar agendamento
+    owner.ts          /api/owner/* e CRUD — resumo do dia, OS, peças, caixa
+    privacidade.ts    GET /privacidade (PT-BR)
+src/client/
+  public/landing.tsx  Vitrine da oficina
+  public/agendar.tsx  Agendamento em 3 passos (Serviço · Horário · Seus dados)
+  app.tsx             Painel do dono (Hoje, OS, Veículos, Peças, Serviços,
+                      Mecânicos, Caixa do dia)
+src/shared/
+  format.ts           Máscaras pt-BR: telefone, data, hora, placa, R$
+  mensagens.ts        wa.me + textos de confirmação/lembrete
 ```
 
-2. Instale as dependências:
+## Status da OS
+
+`Agendado → Em execução → Pronto → Entregue` (com `Aguardando peça` no meio e
+`Cancelado` como saída). A conclusão financeira é **Entregue**: exige forma de
+pagamento (pix, dinheiro ou cartão) e trava a comissão % do mecânico.
+Cancelar uma OS devolve as peças ao estoque.
+
+## Desenvolvimento
+
 ```bash
 npm install
-# ou
-yarn install
+npm test          # node --test — libs puras + API real contra SQLite
+npm run build     # vite build → dist/
 ```
 
-3. Inicie o servidor de desenvolvimento:
+Deploy do staging (a partir de `~/workspace/facin`, com o token facin):
+
 ```bash
-npm run dev
-# ou
-yarn dev
+python3 run_wrangler.py d1 execute db-mecanica --remote --file=src/server/schema.sql
+python3 run_wrangler.py deploy
 ```
 
-4. Em outro terminal, inicie o JSON Server:
-```bash
-npm run json-server
-# ou
-yarn json-server
-```
+Staging: https://facin-mecanica.facin.workers.dev
 
-## 🎨 Personalização
-O sistema utiliza o tema Material-UI com cores personalizadas:
-- 🔵 Cor primária: #0d47a1
-- 🔴 Cor secundária: #d32f2f
+## Vars (no `[vars]` do `wrangler.toml` — deploy apaga vars de dashboard)
 
-## 🤝 Contribuição
-Contribuições são sempre bem-vindas! Sinta-se à vontade para abrir uma issue ou fazer um pull request.
+| Var | Valor piloto | Falta (valor real do dono) |
+| --- | --- | --- |
+| `FACIN_TENANT_ID` | `default` | — |
+| `FACIN_SHOP_NAME` | `Oficina Piloto` | nome real da oficina |
+| `FACIN_PIX_CHAVE` | ausente | chave Pix da oficina |
+| `FACIN_PIX_NOME` | ausente | nome do recebedor Pix |
+| `FACIN_PIX_CIDADE` | ausente | cidade do recebedor Pix |
+| `FACIN_WHATSAPP` | ausente | WhatsApp da oficina (só link wa.me) |
+| `FACIN_OWNER_PIN` | — | Fase 2 |
+| `FACIN_JWT_SECRET` | — | Fase 2 |
 
-## 💖 Apoie este projeto
-Se você gostou deste projeto e gostaria de apoiar seu desenvolvimento, considere fazer uma doação. 
+Sem `FACIN_PIX_CHAVE`, nenhum código Pix é gerado; sem `FACIN_WHATSAPP`,
+nenhum link de WhatsApp aparece. Nada é inventado como real.
 
-- [Apoie através do GitHub Sponsors](https://github.com/sponsors/fvandrad) 
+## Origem
 
-### 🇧🇷 Apoio Direto via Pix
-Se você está no Brasil e quer me pagar um café de forma rápida, pode enviar qualquer valor via Pix:
-* **Chave Pix (Celular):** `1992891621`
-* **Instituição:** NU PAGAMENTOS - IP (Nubank)
-* **Nome do Beneficiário:** Fernando Vanderlei de Andrade
+Fork de `fvandrad/oficina-mecanica` (MIT), usado como referência de domínio
+(clientes, veículos por placa, serviços, peças, OS). O cliente novo é Preact +
+Tailwind na linguagem facin; o backend novo é Hono + D1 — o React + MUI +
+JSON Server da base não foi carregado.
 
-## 📝 Licença
-Este projeto está sob a licença MIT.
+## Licença
 
----
-
-⚡ Desenvolvido com [Trae IDE](https://trae.ai) - Uma ferramenta revolucionária para desenvolvimento de software.
+MIT — ver `LICENSE`.
