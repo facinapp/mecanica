@@ -153,14 +153,14 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
 
   app.get("/api/orders/:id", async (c) => {
     const detail = await orderDetail(tenantId(c), Number(c.req.param("id")));
-    if (!detail) return c.json({ error: "OS não encontrada." }, 404);
+    if (!detail) return c.json({ error: "Ordem de serviço não encontrada." }, 404);
     return c.json({ order: detail });
   });
 
   app.post("/api/orders", async (c) => {
     const tenant = tenantId(c);
     let body: Record<string, unknown>;
-    try { body = await c.req.json(); } catch { return c.json({ error: "Corpo inválido (JSON esperado)." }, 400); }
+    try { body = await c.req.json(); } catch { return c.json({ error: "Dados inválidos. Tente de novo." }, 400); }
     const result = await createOrder(tenant, {
       nome: String(body.nome ?? ""),
       telefone: String(body.telefone ?? ""),
@@ -183,20 +183,20 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
     const tenant = tenantId(c);
     const id = Number(c.req.param("id"));
     let body: Record<string, unknown>;
-    try { body = await c.req.json(); } catch { return c.json({ error: "Corpo inválido (JSON esperado)." }, 400); }
+    try { body = await c.req.json(); } catch { return c.json({ error: "Dados inválidos. Tente de novo." }, 400); }
     const to = String(body.status ?? "");
     const order = await get<{ status: string; total_price: number; mechanic_id: number | null; forma_pagamento: string }>(
       "SELECT status, total_price, mechanic_id, forma_pagamento FROM orders WHERE id = ? AND tenant_id = ?",
       [id, tenant],
     );
-    if (!order) return c.json({ error: "OS não encontrada." }, 404);
+    if (!order) return c.json({ error: "Ordem de serviço não encontrada." }, 404);
     if (!canTransition(order.status, to)) {
-      return c.json({ error: `Não dá para levar uma OS de "${orderStatusLabel(order.status)}" para "${orderStatusLabel(to)}".` }, 400);
+      return c.json({ error: `Não dá para mudar de "${orderStatusLabel(order.status)}" para "${orderStatusLabel(to)}".` }, 400);
     }
     if (isCompletion(to)) {
       const forma = String(body.forma_pagamento ?? order.forma_pagamento ?? "");
       if (!isValidFormaPagamento(forma)) {
-        return c.json({ error: "Para concluir a OS, informe a forma de pagamento (pix, dinheiro ou cartao)." }, 400);
+        return c.json({ error: "Para concluir, informe a forma de pagamento." }, 400);
       }
       let comissao = 0;
       if (order.mechanic_id) {
@@ -235,7 +235,7 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
     const tenant = tenantId(c);
     const id = Number(c.req.param("id"));
     let body: Record<string, unknown>;
-    try { body = await c.req.json(); } catch { return c.json({ error: "Corpo inválido (JSON esperado)." }, 400); }
+    try { body = await c.req.json(); } catch { return c.json({ error: "Dados inválidos. Tente de novo." }, 400); }
     const ok = await patchRow("orders", id, tenant, body, ["mechanic_id", "notes"]);
     if (!ok) return c.json({ error: "Nada para atualizar." }, 400);
     return c.json({ order: await orderDetail(tenant, id) });
@@ -245,11 +245,11 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
     const tenant = tenantId(c);
     const id = Number(c.req.param("id"));
     let body: Record<string, unknown>;
-    try { body = await c.req.json(); } catch { return c.json({ error: "Corpo inválido (JSON esperado)." }, 400); }
+    try { body = await c.req.json(); } catch { return c.json({ error: "Dados inválidos. Tente de novo." }, 400); }
     const partId = Number(body.part_id);
     const quantity = Number(body.quantity);
     const order = await get<{ total_price: number }>("SELECT total_price FROM orders WHERE id = ? AND tenant_id = ?", [id, tenant]);
-    if (!order) return c.json({ error: "OS não encontrada." }, 404);
+    if (!order) return c.json({ error: "Ordem de serviço não encontrada." }, 404);
     const part = await get<{ stock: number; price: number }>(
       "SELECT stock, price FROM parts WHERE id = ? AND tenant_id = ?",
       [partId, tenant],
@@ -287,7 +287,7 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
       "SELECT id, quantity, price FROM order_parts WHERE tenant_id = ? AND order_id = ? AND part_id = ?",
       [tenant, id, partId],
     );
-    if (!row) return c.json({ error: "Peça não está nesta OS." }, 404);
+    if (!row) return c.json({ error: "Peça não está nesta ordem." }, 404);
     const order = await get<{ total_price: number }>("SELECT total_price FROM orders WHERE id = ? AND tenant_id = ?", [id, tenant]);
     const part = await get<{ stock: number }>("SELECT stock FROM parts WHERE id = ? AND tenant_id = ?", [partId, tenant]);
     if (part) await run("UPDATE parts SET stock = ? WHERE id = ? AND tenant_id = ?", [applyStockReturn(part.stock, row.quantity), partId, tenant]);
@@ -321,7 +321,7 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
     app.post(`/api/${r.path}`, async (c) => {
       const tenant = tenantId(c);
       let body: Record<string, unknown>;
-      try { body = await c.req.json(); } catch { return c.json({ error: "Corpo inválido (JSON esperado)." }, 400); }
+      try { body = await c.req.json(); } catch { return c.json({ error: "Dados inválidos. Tente de novo." }, 400); }
       for (const req of r.required) {
         if (body[req] === undefined || body[req] === "") return c.json({ error: `Campo obrigatório: ${req}.` }, 400);
       }
@@ -349,7 +349,7 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
     app.patch(`/api/${r.path}/:id`, async (c) => {
       const tenant = tenantId(c);
       let body: Record<string, unknown>;
-      try { body = await c.req.json(); } catch { return c.json({ error: "Corpo inválido (JSON esperado)." }, 400); }
+      try { body = await c.req.json(); } catch { return c.json({ error: "Dados inválidos. Tente de novo." }, 400); }
       if (r.path === "vehicles" && typeof body.plate === "string") {
         body.plate = body.plate.toUpperCase().replace(/[^A-Z0-9]/g, "");
       }

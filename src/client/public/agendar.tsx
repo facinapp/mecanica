@@ -95,13 +95,15 @@ export function Agendar() {
           <p class="text-5xl">✓</p>
           <h1 class="font-display mt-4 text-3xl font-bold">Horário confirmado!</h1>
           <p class="mt-2 text-stone-warm">
-            Seu código é <strong class="text-ink">{sucesso.identifier}</strong> — guarde para consultar ou remarcar.
+            Seu código é <strong class="text-ink">{sucesso.identifier}</strong>. Guarde para consultar ou remarcar.
           </p>
           <div class="mt-6 rounded-2xl bg-cream p-4 text-left text-sm leading-relaxed">
-            <p><strong>{servico?.name}</strong> — {formatBRL(servico?.price ?? 0)}</p>
+            <p><strong>{servico?.name}</strong></p>
+            <p class="mt-1">{formatBRL(servico?.price ?? 0)}</p>
             <p class="mt-1">{formatISODateBR(dateISO ?? "")} às {horario}</p>
-            <p class="mt-1">{nome} · {telefone}</p>
-            <p class="mt-1">Veículo: {placa.toUpperCase()}{marca ? ` — ${marca} ${modelo}` : ""}</p>
+            <p class="mt-1">{nome}</p>
+            <p class="mt-1">{telefone}</p>
+            <p class="mt-1">Veículo {placa.toUpperCase()}{marca ? ` ${marca} ${modelo}` : ""}</p>
           </div>
           {sucesso.whatsapp && (
             <a href={sucesso.whatsapp} target="_blank" rel="noreferrer" class="mt-6 flex min-h-14 items-center justify-center rounded-2xl bg-pine px-6 font-bold text-white">
@@ -132,7 +134,7 @@ export function Agendar() {
       <div class="mt-6 flex gap-2">
         {passos.map((label, i) => (
           <div key={label} class={`flex-1 rounded-full py-2 text-center text-xs font-bold ${step === i + 1 ? "bg-pine text-white" : step > i + 1 ? "bg-green-100 text-pine-dark" : "bg-stone-200 text-stone-warm"}`}>
-            {i + 1} · {label}
+            {i + 1} {label}
           </div>
         ))}
       </div>
@@ -152,7 +154,7 @@ export function Agendar() {
                 <p class="text-xs font-bold uppercase tracking-wide text-pine">{s.category}</p>
                 <p class="mt-1 text-lg font-bold">{s.name}</p>
                 <p class="mt-1 text-sm text-stone-warm">{s.description}</p>
-                <p class="mt-2 font-semibold">{formatBRL(s.price)} <span class="font-normal text-stone-warm">· {s.duration} min</span></p>
+                <p class="mt-2 font-semibold">{formatBRL(s.price)}, {s.duration} min</p>
               </button>
             ))}
             {servicos.length === 0 && <p class="text-stone-warm">Carregando serviços…</p>}
@@ -163,7 +165,7 @@ export function Agendar() {
       {step === 2 && servico && (
         <div class="mt-6">
           <h1 class="font-display text-3xl font-bold">Escolha o horário</h1>
-          <p class="mt-1 text-stone-warm">{servico.name} — {formatBRL(servico.price)} · {servico.duration} min</p>
+          <p class="mt-1 text-stone-warm">{servico.name}, {formatBRL(servico.price)}, {servico.duration} min</p>
 
           <label class="mt-6 block text-sm font-bold">Mecânico</label>
           <div class="mt-2 flex flex-wrap gap-2">
@@ -193,7 +195,7 @@ export function Agendar() {
                 {h}
               </button>
             ))}
-            {horarios.length === 0 && <p class="col-span-3 text-sm text-stone-warm">Nenhum horário livre neste dia — tente outra data.</p>}
+            {horarios.length === 0 && <p class="col-span-3 text-sm text-stone-warm">Nenhum horário livre neste dia. Tente outra data.</p>}
           </div>
 
           <div class="mt-8 flex gap-3">
@@ -212,7 +214,7 @@ export function Agendar() {
       {step === 3 && servico && (
         <div class="mt-6">
           <h1 class="font-display text-3xl font-bold">Seus dados</h1>
-          <p class="mt-1 text-stone-warm">{servico.name} · {formatISODateBR(dateISO ?? "")} às {horario}</p>
+          <p class="mt-1 text-stone-warm">{servico.name}, {formatISODateBR(dateISO ?? "")} às {horario}</p>
 
           <label class="mt-6 block text-sm font-bold">Nome completo *</label>
           <input value={nome} onInput={(e) => setNome((e.target as HTMLInputElement).value)} placeholder="Seu nome" class="mt-2 h-14 w-full rounded-2xl border border-stone-300 bg-white px-4 text-lg" />

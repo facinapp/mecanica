@@ -141,7 +141,7 @@ export function registerPublicRoutes(app: Hono<Env>): void {
     try {
       body = await c.req.json();
     } catch {
-      return c.json({ error: "Corpo inválido (JSON esperado)." }, 400);
+      return c.json({ error: "Dados inválidos. Tente de novo." }, 400);
     }
     const result = await createOrder(tenant, {
       nome: String(body.nome ?? ""),

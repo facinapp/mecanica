@@ -67,7 +67,7 @@ export async function createOrder(tenant: string, input: CreateOrderInput): Prom
     return { ok: false, status: 400, error: "Escolha uma data válida, de hoje em diante." };
   }
   if (!isValidTimeBR(input.horario ?? "")) {
-    return { ok: false, status: 400, error: "Escolha um horário válido (HH:MM)." };
+    return { ok: false, status: 400, error: "Escolha um horário válido." };
   }
 
   const settings = defaultSettings();

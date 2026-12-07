@@ -12,7 +12,7 @@ export const PRIVACIDADE_HTML = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Política de Privacidade — facin.app</title>
+<title>Política de Privacidade</title>
 <style>
   * { box-sizing: border-box; }
   body {
@@ -43,7 +43,7 @@ export const PRIVACIDADE_HTML = `<!doctype html>
 <main>
   <p class="marca">facin.app</p>
   <h1>Política de Privacidade</h1>
-  <p>O facin.app é a plataforma de agendamento e gestão para oficinas mecânicas. Esta política explica quais dados coletamos, para que usamos e como pedir a exclusão deles.</p>
+  <p>mecanica.facin.app é a plataforma de agendamento e gestão para oficinas mecânicas.</p>
 
   <h2>Dados que coletamos</h2>
   <ul>
@@ -55,13 +55,16 @@ export const PRIVACIDADE_HTML = `<!doctype html>
   <p>Usamos os dados para o agendamento, a ordem de serviço, o histórico do veículo e os lembretes.</p>
 
   <h2>Compartilhamento</h2>
-  <p>Não vendemos os seus dados nem os compartilhamos com terceiros, exceto o necessário para o aplicativo funcionar: hospedagem na Cloudflare e login via Google.</p>
+  <p>Não vendemos os seus dados nem os compartilhamos com terceiros. Só o necessário para o aplicativo funcionar, a hospedagem na Cloudflare e o login via Google.</p>
 
   <h2>Exclusão dos dados</h2>
-  <p>Para pedir a exclusão dos seus dados, fale com a oficina onde você agendou, ou escreva para o contato da oficina. Apagamos os dados do cliente (nome, telefone, veículo e histórico de ordens de serviço) em até 30 dias.</p>
+  <p>Para pedir a exclusão dos seus dados, fale com a oficina onde você agendou. Apagamos os dados do cliente (nome, telefone, veículo e histórico de ordens de serviço) em até 30 dias.</p>
+
+  <h2>Contato</h2>
+  <p><a href="mailto:usefacin@gmail.com">usefacin@gmail.com</a></p>
 
   <p><a class="voltar" href="/">← Voltar para o agendamento</a></p>
-  <footer>facin.app — agendamento e gestão para oficinas mecânicas.</footer>
+  <footer>mecanica.facin.app. Agendamento e gestão para oficinas mecânicas.</footer>
 </main>
 </body>
 </html>`;

@@ -52,7 +52,7 @@ export function confirmacaoDonoMessage(opts: {
 }): string {
   return (
     `Olá, ${primeiroNome(opts.clientName)}! Seu horário na ${opts.shopName} está confirmado:\n` +
-    `${opts.serviceName} com ${opts.staffName}, dia ${formatDataBR(opts.date)} às ${opts.startTime} — veículo ${opts.plate}.\n` +
+    `${opts.serviceName} com ${opts.staffName}, dia ${formatDataBR(opts.date)} às ${opts.startTime}. Veículo ${opts.plate}.\n` +
     `Te esperamos! Qualquer coisa, responde aqui.`
   );
 }
@@ -69,7 +69,7 @@ export function lembreteDonoMessage(opts: {
 }): string {
   return (
     `Olá, ${primeiroNome(opts.clientName)}! Lembrete do seu horário na ${opts.shopName}:\n` +
-    `${opts.serviceName} com ${opts.staffName}, dia ${formatDataBR(opts.date)} às ${opts.startTime} — veículo ${opts.plate}.\n` +
+    `${opts.serviceName} com ${opts.staffName}, dia ${formatDataBR(opts.date)} às ${opts.startTime}. Veículo ${opts.plate}.\n` +
     `Qualquer coisa, responde aqui. Até lá!`
   );
 }

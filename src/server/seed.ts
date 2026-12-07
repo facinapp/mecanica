@@ -16,7 +16,7 @@ type ClientSeed = [id: number, name: string, phone: string];
 type VehicleSeed = [id: number, clientId: number, brand: string, model: string, year: number, plate: string];
 
 const MECHANICS: MechanicSeed[] = [
-  [1, "Marcos", "Mecânico — Dono", "#15803d", 0],
+  [1, "Marcos", "Mecânico e dono", "#15803d", 0],
   [2, "Paulo", "Mecânico", "#2563eb", 10],
   [3, "André", "Mecânico", "#d97706", 10],
   [4, "Tiago", "Auxiliar", "#7c3aed", 5],
@@ -28,9 +28,9 @@ const SERVICES: ServiceSeed[] = [
   [3, "Freios", "Pastilhas, discos e fluido de freio: inspeção e troca.", 120, 320, "Freios"],
   [4, "Alinhamento + balanceamento", "Alinhamento 3D e balanceamento das quatro rodas.", 90, 160, "Suspensão"],
   [5, "Troca de filtro", "Filtro de ar, de combustível e de cabine.", 45, 120, "Revisão"],
-  [6, "Troca de correia dentada", "Correia dentada + tensionador, com conferência do ponto.", 240, 650, "Motor"],
+  [6, "Troca de correia dentada", "Correia dentada + tensionador.", 240, 650, "Motor"],
   [7, "Ar-condicionado", "Higienização, recarga de gás e troca do filtro de cabine.", 90, 280, "Conforto"],
-  [8, "Diagnóstico eletrônico", "Scanner: leitura de falhas, sensores e módulos.", 60, 150, "Elétrica"],
+  [8, "Diagnóstico eletrônico", "Scanner: leitura de falhas e sensores.", 60, 150, "Elétrica"],
 ];
 
 const PARTS: PartSeed[] = [

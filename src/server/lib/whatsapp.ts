@@ -18,7 +18,7 @@ export function reminderMessage(opts: {
   const dateBR = `${d}/${m}/${y}`;
   return (
     `Olá, ${opts.clientName}! Lembrete do seu horário na ${opts.shopName}:\n` +
-    `${opts.serviceName} com ${opts.staffName}, dia ${dateBR} às ${opts.startTime} — veículo ${opts.plate}.\n` +
+    `${opts.serviceName} com ${opts.staffName}, dia ${dateBR} às ${opts.startTime}. Veículo ${opts.plate}.\n` +
     `Qualquer coisa, responde aqui. Até lá!`
   );
 }
@@ -35,6 +35,6 @@ export function confirmMessage(opts: {
   const [y, m, d] = opts.date.split("-");
   return (
     `Olá! Sou ${opts.clientName} e quero confirmar meu horário: ` +
-    `${opts.serviceName} com ${opts.staffName}, dia ${d}/${m}/${y} às ${opts.startTime} — veículo ${opts.plate}.`
+    `${opts.serviceName} com ${opts.staffName}, dia ${d}/${m}/${y} às ${opts.startTime}. Veículo ${opts.plate}.`
   );
 }

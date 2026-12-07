@@ -93,7 +93,7 @@ export function App() {
   async function addPeca(order: Order) {
     const partId = pecaSel[order.id];
     const qty = pecaQtd[order.id] || 1;
-    if (!partId) return setErro("Escolha a peça para adicionar à OS.");
+    if (!partId) return setErro("Escolha a peça para adicionar.");
     try {
       await api("POST", `/api/orders/${order.id}/pecas`, { part_id: partId, quantity: qty });
       await load();
@@ -139,10 +139,10 @@ export function App() {
       <article key={o.id} class="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
         <div class="flex items-start justify-between gap-3">
           <div>
-            <p class="text-sm font-bold text-pine">{o.identifier} · {o.plate}</p>
+            <p class="text-sm font-bold text-pine">{o.identifier}, {o.plate}</p>
             <p class="mt-1 text-lg font-bold">{o.client_name}</p>
-            <p class="text-sm text-stone-warm">{o.vehicle_brand} {o.vehicle_model} · {o.service_names}</p>
-            <p class="mt-1 text-sm">{formatISODateBR(o.scheduled_date)} às {o.start_time}–{o.end_time} · {o.mechanic_name ?? "—"}</p>
+            <p class="text-sm text-stone-warm">{o.vehicle_brand} {o.vehicle_model}, {o.service_names}</p>
+            <p class="mt-1 text-sm">{formatISODateBR(o.scheduled_date)} às {o.start_time}–{o.end_time}, {o.mechanic_name ?? "a definir"}</p>
           </div>
           <span class={`shrink-0 rounded-full px-3 py-1 text-xs font-bold ${STATUS_STYLE[o.status] ?? "bg-stone-200"}`}>{o.status_label}</span>
         </div>
@@ -168,25 +168,25 @@ export function App() {
           <div class="mt-4 rounded-xl bg-cream p-4 text-sm">
             <p class="font-bold">Serviços</p>
             <ul class="mt-1 list-disc pl-5">
-              {(o.services ?? []).map((s) => <li key={s.id}>{s.name} — {formatBRL(s.price)} · {s.duration} min</li>)}
+              {(o.services ?? []).map((s) => <li key={s.id}>{s.name}, {formatBRL(s.price)}, {s.duration} min</li>)}
               {(o.services ?? []).length === 0 && <li>Nenhum serviço registrado.</li>}
             </ul>
             <p class="mt-3 font-bold">Peças</p>
             <ul class="mt-1 list-disc pl-5">
-              {(o.parts ?? []).map((p) => <li key={p.id}>{p.name} × {p.quantity} — {formatBRL(p.price * p.quantity)}</li>)}
+              {(o.parts ?? []).map((p) => <li key={p.id}>{p.name} × {p.quantity}, {formatBRL(p.price * p.quantity)}</li>)}
               {(o.parts ?? []).length === 0 && <li>Nenhuma peça.</li>}
             </ul>
             {o.status !== "entregue" && o.status !== "cancelado" && (
               <div class="mt-3 flex gap-2">
                 <select value={pecaSel[o.id] ?? ""} onChange={(e) => setPecaSel({ ...pecaSel, [o.id]: Number((e.target as HTMLSelectElement).value) })} class="h-12 flex-1 rounded-xl border border-stone-300 bg-white px-3">
                   <option value="">Adicionar peça…</option>
-                  {parts.map((p) => <option key={p.id} value={p.id}>{p.name} — {formatBRL(p.price)} (estoque {p.stock})</option>)}
+                  {parts.map((p) => <option key={p.id} value={p.id}>{p.name}, {formatBRL(p.price)}, estoque {p.stock}</option>)}
                 </select>
                 <input type="number" min={1} value={pecaQtd[o.id] ?? 1} onInput={(e) => setPecaQtd({ ...pecaQtd, [o.id]: Number((e.target as HTMLInputElement).value) })} class="h-12 w-20 rounded-xl border border-stone-300 bg-white px-3 text-center font-bold" />
                 <button onClick={() => addPeca(o)} class="min-h-12 rounded-xl bg-pine px-4 font-bold text-white">Adicionar</button>
               </div>
             )}
-            {o.notes && <p class="mt-3 text-stone-warm">Obs.: {o.notes}</p>}
+            {o.notes && <p class="mt-3 text-stone-warm">{o.notes}</p>}
           </div>
         )}
       </article>
@@ -198,7 +198,7 @@ export function App() {
       <header class="sticky top-0 z-10 border-b border-stone-200 bg-cream/95 backdrop-blur">
         <div class="mx-auto flex max-w-5xl items-center justify-between px-5 py-4">
           <p class="text-xl font-extrabold tracking-tight text-pine">facin<span class="text-ink">.app</span></p>
-          <p class="text-sm font-semibold text-stone-warm">Oficina Piloto · painel do dono</p>
+          <p class="text-sm font-semibold text-stone-warm">Oficina Piloto, painel do dono</p>
         </div>
         <nav class="mx-auto flex max-w-5xl gap-2 overflow-x-auto px-5 pb-3">
           {nav.map((n) => (
@@ -216,7 +216,7 @@ export function App() {
         <div class="mb-5 flex items-center gap-3">
           <label class="text-sm font-bold">Dia (DD/MM/AAAA)</label>
           <input value={dateBR} inputMode="numeric" onInput={(e) => setDateBR(formatDateBR((e.target as HTMLInputElement).value))} class="h-12 w-40 rounded-xl border border-stone-300 bg-white px-3 font-semibold" />
-          <a href="/agendar" class="ml-auto min-h-12 rounded-xl bg-pine px-4 py-3 font-bold text-white">+ Nova OS</a>
+          <a href="/agendar" class="ml-auto min-h-12 rounded-xl bg-pine px-4 py-3 font-bold text-white">+ Novo agendamento</a>
         </div>
 
         {view === "hoje" && resumo && (
@@ -227,11 +227,11 @@ export function App() {
                 <p class="font-display mt-1 text-3xl font-bold">{formatBRL(resumo.total_dia)}</p>
               </div>
               <div class="rounded-2xl border border-stone-200 bg-white p-5">
-                <p class="text-xs font-bold uppercase tracking-wide text-stone-warm">OS abertas</p>
+                <p class="text-xs font-bold uppercase tracking-wide text-stone-warm">Em aberto</p>
                 <p class="font-display mt-1 text-3xl font-bold">{resumo.abertas}</p>
               </div>
               <div class="rounded-2xl border border-stone-200 bg-white p-5">
-                <p class="text-xs font-bold uppercase tracking-wide text-stone-warm">Recebido (entregues)</p>
+                <p class="text-xs font-bold uppercase tracking-wide text-stone-warm">Recebido</p>
                 <p class="font-display mt-1 text-3xl font-bold">{formatBRL(resumo.caixa?.total ?? 0)}</p>
               </div>
             </div>
@@ -240,10 +240,10 @@ export function App() {
                 Estoque baixo: {baixoEstoque.map((p) => `${p.name} (${p.stock})`).join(", ")}
               </p>
             )}
-            <h2 class="mt-8 text-xl font-bold">Próximas OS</h2>
+            <h2 class="mt-8 text-xl font-bold">Próximos serviços</h2>
             <div class="mt-3 grid gap-3">
               {abertas.map(orderCard)}
-              {abertas.length === 0 && <p class="text-stone-warm">Nenhuma OS aberta neste dia.</p>}
+              {abertas.length === 0 && <p class="text-stone-warm">Nada agendado neste dia.</p>}
             </div>
           </div>
         )}
@@ -258,7 +258,7 @@ export function App() {
               ))}
             </div>
             <div class="mt-4 grid gap-3">{filtradas.map(orderCard)}</div>
-            {filtradas.length === 0 && <p class="mt-4 text-stone-warm">Nenhuma OS neste dia.</p>}
+            {filtradas.length === 0 && <p class="mt-4 text-stone-warm">Nada neste dia.</p>}
           </div>
         )}
 
@@ -270,14 +270,13 @@ export function App() {
                 const hist = orders.filter((o) => o.plate === v.plate);
                 return (
                   <div key={v.id} class="rounded-2xl border border-stone-200 bg-white p-5">
-                    <p class="text-lg font-bold">{v.plate} — {v.brand} {v.model} {v.year ?? ""}</p>
-                    <p class="text-sm text-stone-warm">{hist.length} OS neste dia · cliente #{v.client_id}</p>
+                    <p class="text-lg font-bold">{v.plate} {v.brand} {v.model} {v.year ?? ""}</p>
+                    <p class="text-sm text-stone-warm">{hist.length === 1 ? "1 atendimento neste dia" : `${hist.length} atendimentos neste dia`}</p>
                   </div>
                 );
               })}
               {veiculosFiltrados.length === 0 && <p class="text-stone-warm">Nenhum veículo com essa placa.</p>}
             </div>
-            <p class="mt-4 text-sm text-stone-warm">O histórico completo por placa (todas as OS) chega com o filtro por veículo — por enquanto a lista mostra as OS do dia selecionado.</p>
           </div>
         )}
 
@@ -288,7 +287,7 @@ export function App() {
                 <div class="flex items-start justify-between">
                   <div>
                     <p class="text-lg font-bold">{p.name}</p>
-                    <p class="text-sm text-stone-warm">{p.brand} · {p.sku} · {formatBRL(p.price)}</p>
+                    <p class="text-sm text-stone-warm">{p.brand}, {p.sku}, {formatBRL(p.price)}</p>
                   </div>
                   <p class={`text-2xl font-bold ${p.stock <= p.low_stock_alert ? "text-amber-700" : ""}`}>{p.stock} un.</p>
                 </div>
@@ -304,7 +303,7 @@ export function App() {
               <div key={s.id} class="rounded-2xl border border-stone-200 bg-white p-5">
                 <p class="text-lg font-bold">{s.name}</p>
                 <p class="text-sm text-stone-warm">{s.description}</p>
-                <p class="mt-1 font-semibold">{formatBRL(s.price)} · {s.duration} min · {s.category}</p>
+                <p class="mt-1 font-semibold">{formatBRL(s.price)}, {s.duration} min, {s.category}</p>
               </div>
             ))}
           </div>
@@ -334,7 +333,7 @@ export function App() {
                   <p class="font-bold">{formatBRL(valor)}</p>
                 </div>
               ))}
-              {Object.keys(caixa.caixa.por_forma).length === 0 && <p class="text-stone-warm">Nenhuma OS entregue neste dia.</p>}
+              {Object.keys(caixa.caixa.por_forma).length === 0 && <p class="text-stone-warm">Nenhum recebimento neste dia.</p>}
             </div>
             <h2 class="mt-8 text-xl font-bold">Comissão por mecânico</h2>
             <div class="mt-3 grid gap-3">
@@ -350,7 +349,7 @@ export function App() {
       </main>
 
       <footer class="border-t border-stone-200 py-6 text-center text-sm text-stone-warm">
-        <p>facin.app — painel da oficina · <a href="/privacidade" class="underline underline-offset-4">Política de Privacidade</a></p>
+        <p>mecanica.facin.app. Painel da oficina. <a href="/privacidade" class="underline underline-offset-4">Política de Privacidade</a></p>
       </footer>
     </div>
   );
