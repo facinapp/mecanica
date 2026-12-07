@@ -226,3 +226,43 @@ test("API: privacidade e health respondem", async () => {
   const { res } = await req("/api/health");
   assert.equal(res.status, 200);
 });
+
+// ── Guarda do dono (Cloudflare Access) ─────────────────────────────
+
+const ACCESS_ENV = {
+  CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com",
+  CF_ACCESS_AUD: "f389fcbe7ebd792a452ddded64064277d9503e6ee2f050215a000e80be9d4fef",
+};
+
+function setupComAccess() {
+  const { db } = makeTestDb();
+  const app = createApp();
+  const env = { DB: db as never, ...ACCESS_ENV };
+  const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
+    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
+    const body = await res.json().catch(() => ({}));
+    return { res, body: body as Record<string, any> };
+  };
+  return { app, env, req };
+}
+
+test("guarda: com Access configurado, /api/owner/* sem JWT é 401; rotas públicas seguem 200", async () => {
+  const { req } = setupComAccess();
+  const resumo = await req("/api/owner/resumo");
+  assert.equal(resumo.res.status, 401);
+  const caixa = await req("/api/owner/caixa");
+  assert.equal(caixa.res.status, 401);
+  const pub = await req("/api/public/servicos");
+  assert.equal(pub.res.status, 200);
+  assert.equal(pub.body.servicos.length, 8);
+  const health = await req("/api/health");
+  assert.equal(health.res.status, 200);
+});
+
+test("guarda: sem Access configurado, rotas do dono seguem em modo piloto aberto", async () => {
+  const { req } = setup();
+  const resumo = await req("/api/owner/resumo");
+  assert.equal(resumo.res.status, 200);
+  const parts = await req("/api/parts");
+  assert.equal(parts.res.status, 200);
+});

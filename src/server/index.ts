@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { bindDatabase, d1Database, type Database } from "./db.ts";
 import { ensureSeeded } from "./seed.ts";
 import { resolveTenantId } from "./lib/tenancy.ts";
+import { requireOwner } from "./lib/auth.ts";
 import { registerPublicRoutes } from "./routes/public.ts";
 import { registerOwnerRoutes } from "./routes/owner.ts";
 import { registerPrivacidadeRoute } from "./routes/privacidade.ts";
@@ -15,6 +16,8 @@ export type Env = {
     FACIN_PIX_NOME?: string;
     FACIN_PIX_CIDADE?: string;
     FACIN_WHATSAPP?: string;
+    CF_ACCESS_TEAM_DOMAIN?: string;
+    CF_ACCESS_AUD?: string;
   };
   Variables: {
     tenantId: string;
@@ -35,6 +38,25 @@ export function createApp(): Hono<Env> {
     }
     c.set("tenantId", resolveTenantId(c as never));
     await ensureSeeded();
+    await next();
+  });
+
+  // Guarda do dono: TUDO em /api/* exige login do dono, EXCETO a agenda
+  // pública e o status. /api/owner/* é estrito quando o Access está
+  // configurado (o edge garante o header do Access nesses caminhos);
+  // as demais rotas do dono ficam em modo piloto até o PIN da Fase 2.
+  // Sem PIN configurado, requireOwner deixa passar (modo piloto); a
+  // partir do momento em que o PIN existe, o painel inteiro fica atrás
+  // do login. A /agendar e as páginas públicas NUNCA passam por aqui.
+  app.use("/api/*", async (c, next) => {
+    const path: string = c.req.path || "";
+    const aberto =
+      path.startsWith("/api/public/") ||
+      path === "/api/health";
+    if (aberto) { await next(); return; }
+    const strict = path.startsWith("/api/owner/");
+    const denied = await requireOwner(c as never, c.get("tenantId"), { strict });
+    if (denied) return denied;
     await next();
   });
 

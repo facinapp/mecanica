@@ -15,6 +15,11 @@ database_id = "a6f39a4d-fcd5-46e2-a765-d09296a50d6f"
 [vars]
 FACIN_TENANT_ID = "default"
 FACIN_SHOP_NAME = "Oficina Piloto"
+# Cloudflare Access (Zero Trust) — aplicação da mecânica, criada 07/12/2026
+# (time facin, destinos /api/owner/* + /painel*, Google + One-time PIN).
+# NUNCA trocar o AUD pelo da barbearia: cada aplicação tem o seu.
+CF_ACCESS_TEAM_DOMAIN = "facin.cloudflareaccess.com"
+CF_ACCESS_AUD = "f389fcbe7ebd792a452ddded64064277d9503e6ee2f050215a000e80be9d4fef"
 
 # Serve o SPA (dist/) — /agendar cai no index.html via SPA fallback;
 # /api/* e /privacidade vão para o Worker primeiro.
