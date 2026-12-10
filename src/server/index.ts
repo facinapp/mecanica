@@ -1,11 +1,13 @@
 import { Hono } from "hono";
 import { bindDatabase, d1Database, type Database } from "./db.ts";
 import { ensureSeeded } from "./seed.ts";
+import { ensureSchema } from "./migrate.ts";
 import { resolveTenantId } from "./lib/tenancy.ts";
 import { requireOwner } from "./lib/auth.ts";
 import { registerPublicRoutes } from "./routes/public.ts";
 import { registerOwnerRoutes } from "./routes/owner.ts";
 import { registerPrivacidadeRoute } from "./routes/privacidade.ts";
+import { authRoutes } from "./routes/auth.ts";
 
 export type Env = {
   Bindings: {
@@ -36,27 +38,33 @@ export function createApp(): Hono<Env> {
     } else {
       bindDatabase(d1Database(c.env.DB));
     }
-    c.set("tenantId", resolveTenantId(c as never));
+    await ensureSchema();
     await ensureSeeded();
+    c.set("tenantId", resolveTenantId(c as never));
     await next();
   });
 
-  // Guarda do dono: TUDO em /api/* exige login do dono, EXCETO a agenda
-  // pública e o status. /api/owner/* é estrito quando o Access está
-  // configurado (o edge garante o header do Access nesses caminhos);
-  // as demais rotas do dono ficam em modo piloto até o PIN da Fase 2.
-  // Sem PIN configurado, requireOwner deixa passar (modo piloto); a
-  // partir do momento em que o PIN existe, o painel inteiro fica atrás
-  // do login. A /agendar e as páginas públicas NUNCA passam por aqui.
+  // O Access protege as páginas /painel*. As APIs do dono exigem o token
+  // da conta (e-mail/senha ou PIN). Sem token, 401. A agenda pública,
+  // o cadastro e o login ficam de fora.
+  const abertos = new Set([
+    "/api/health",
+    "/api/auth/login",
+    "/api/auth/cadastro",
+    "/api/auth/pin",
+    "/api/auth/ativar",
+    "/api/auth/recuperar",
+    "/api/auth/status",
+  ]);
   app.use("/api/*", async (c, next) => {
     const path: string = c.req.path || "";
-    const aberto =
-      path.startsWith("/api/public/") ||
-      path === "/api/health";
-    if (aberto) { await next(); return; }
-    const strict = path.startsWith("/api/owner/");
-    const denied = await requireOwner(c as never, c.get("tenantId"), { strict });
-    if (denied) return denied;
+    if (path.startsWith("/api/public/") || abertos.has(path)) {
+      await next();
+      return;
+    }
+    const owner = await requireOwner(c as never);
+    if (!owner) return c.json({ error: "Não autorizado. Entre com a conta da oficina." }, 401);
+    c.set("tenantId", owner.tenant);
     await next();
   });
 
@@ -64,8 +72,7 @@ export function createApp(): Hono<Env> {
   registerPrivacidadeRoute(app as never);
   registerPublicRoutes(app as never);
   registerOwnerRoutes(app as never);
-
-  app.get("/api/health", (c) => c.json({ ok: true, app: "facin-mecanica" }));
+  app.route("/", authRoutes);
 
   return app;
 }

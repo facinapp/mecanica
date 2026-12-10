@@ -7,10 +7,9 @@
  * instant auth off). Quando CF_ACCESS_TEAM_DOMAIN + CF_ACCESS_AUD estão
  * configurados no Worker, o header `CF-Access-JWT-Assertion` passa a valer
  * como login do dono — o Worker confere a assinatura RS256 contra o JWKS
- * do time, o emissor, a audiência e a expiração. Sem essas vars, o Access
- * fica desligado e nada muda: o painel segue em modo piloto aberto até o
- * PIN existir (Fase 2). A landing, a /agendar e a /privacidade NUNCA
- * passam pelo Access — só as rotas do dono.
+ * do time, o emissor, a audiência e a expiração. O Access protege as
+ * páginas /painel*. As APIs do dono exigem o token da conta, não este JWT.
+ * A landing, a /agendar, a /p/<slug> e a /privacidade não passam pelo Access.
  */
 
 /** Decodifica a parte payload de um JWT sem verificar (só para ler `kid`). */
@@ -101,7 +100,10 @@ export async function verifyAccessRequest(
   const teamDomain = c.env?.CF_ACCESS_TEAM_DOMAIN;
   const aud = c.env?.CF_ACCESS_AUD;
   if (typeof teamDomain !== "string" || !teamDomain || typeof aud !== "string" || !aud) return null;
-  const token = c.req?.header?.("cf-access-jwt-assertion") ?? "";
+  const headerToken = c.req?.header?.("cf-access-jwt-assertion") ?? "";
+  const cookie = c.req?.header?.("cookie") ?? "";
+  const fromCookie = /(?:^|;\s*)CF_Authorization=([^;]+)/.exec(cookie)?.[1] ?? "";
+  const token = headerToken || (fromCookie ? decodeURIComponent(fromCookie) : "");
   if (!token) return null;
   const jwks = await fetchAccessJwks(teamDomain);
   if (!jwks) return null;

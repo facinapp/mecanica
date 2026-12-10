@@ -8,9 +8,11 @@
  */
 import { get, query, run } from "../db.ts";
 import { digitsOnly, isValidPhoneBR, isValidPlacaBR, normalizePlacaBR, isValidTimeBR } from "../../shared/format.ts";
+import { agora, hojeOficina, minutosOficina } from "../../shared/calendario.ts";
 import { addMinutes, findConflicts, describeConflicts, type Busy } from "../scheduling.ts";
 import { nextOrderIdentifier } from "./identifiers.ts";
-import { defaultSettings, horarioDoDia } from "./settings.ts";
+import { getSettings, horarioDoDia } from "./settings.ts";
+import { normalizarHora } from "./availability.ts";
 
 export interface CreateOrderInput {
   nome: string;
@@ -31,10 +33,8 @@ export type CreateOrderResult =
   | { ok: true; order: Record<string, unknown> }
   | { ok: false; status: number; error: string; conflicts?: Busy[] };
 
-function isPastDate(dateISO: string): boolean {
-  const now = new Date();
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  return dateISO < today;
+function isPastDate(dateISO: string, now: Date): boolean {
+  return dateISO < hojeOficina(now);
 }
 
 async function busyForMechanic(mechanicId: number, date: string, tenant: string): Promise<Busy[]> {
@@ -63,26 +63,26 @@ export async function createOrder(tenant: string, input: CreateOrderInput): Prom
   }
   const ids = Array.isArray(input.servico_ids) ? input.servico_ids.filter((n) => Number.isInteger(n)) : [];
   if (ids.length === 0) return { ok: false, status: 400, error: "Escolha ao menos um serviço." };
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.data ?? "") || isPastDate(input.data)) {
+  const now = agora();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.data ?? "") || isPastDate(input.data, now)) {
     return { ok: false, status: 400, error: "Escolha uma data válida, de hoje em diante." };
   }
   if (!isValidTimeBR(input.horario ?? "")) {
     return { ok: false, status: 400, error: "Escolha um horário válido." };
   }
 
-  const settings = defaultSettings();
+  const settings = await getSettings(tenant);
   const dia = horarioDoDia(settings, input.data);
   if (!dia.aberto) return { ok: false, status: 400, error: "A oficina não abre neste dia." };
+  const inicio = normalizarHora(dia.inicio);
+  const fim = normalizarHora(dia.fim);
   const startMin = Number(input.horario.slice(0, 2)) * 60 + Number(input.horario.slice(3, 5));
-  const openMin = Number(dia.inicio.slice(0, 2)) * 60 + Number(dia.inicio.slice(3, 5));
-  const closeMin = Number(dia.fim.slice(0, 2)) * 60 + Number(dia.fim.slice(3, 5));
+  const openMin = Number(inicio.slice(0, 2)) * 60 + Number(inicio.slice(3, 5));
+  const closeMin = Number(fim.slice(0, 2)) * 60 + Number(fim.slice(3, 5));
   if (startMin < openMin || startMin >= closeMin) {
-    return { ok: false, status: 400, error: `Horário fora do expediente (${dia.inicio}–${dia.fim}).` };
+    return { ok: false, status: 400, error: `Horário fora do expediente (${inicio} às ${fim}).` };
   }
-  // Antecedência mínima (só para hoje).
-  const now = new Date();
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  if (input.data === today && startMin < now.getHours() * 60 + now.getMinutes() + settings.antecedencia_minima_min) {
+  if (input.data === hojeOficina(now) && startMin < minutosOficina(now) + settings.antecedencia_minima_min) {
     return { ok: false, status: 400, error: "Escolha um horário com pelo menos 1 hora de antecedência." };
   }
 
@@ -95,8 +95,8 @@ export async function createOrder(tenant: string, input: CreateOrderInput): Prom
   }
   const byId = new Map(services.map((s) => [s.id, s]));
   const ordered = ids.map((id) => byId.get(id)!);
-  const totalDuration = ordered.reduce((acc, s) => acc + s.duration, 0);
-  const totalPrice = ordered.reduce((acc, s) => acc + s.price, 0);
+  const totalDuration = ordered.reduce((acc, s) => acc + Number(s.duration), 0);
+  const totalPrice = ordered.reduce((acc, s) => acc + Number(s.price), 0);
   const endTime = addMinutes(input.horario, totalDuration);
   if (Number(endTime.slice(0, 2)) * 60 + Number(endTime.slice(3, 5)) > closeMin) {
     return { ok: false, status: 400, error: "O serviço termina depois do fechamento. Escolha um horário mais cedo." };
