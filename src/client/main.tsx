@@ -2,17 +2,30 @@ import { render } from "preact";
 import { App } from "./app";
 import { Agendar } from "./public/agendar";
 import { Landing } from "./public/landing";
+import { Vitrine } from "./public/vitrine";
+import { NaoEncontrada } from "./public/nao-encontrada";
 import "./styles.css";
 
-// Superfícies (Fase 1):
-//   /          landing da oficina (vitrine + agendamento)
-//   /agendar   agenda pública em 3 passos
-//   /painel    painel do dono (Fase 1: aberto, sem PIN — o login chega na Fase 2)
-const path = window.location.pathname;
-if (path.startsWith("/agendar")) {
-  render(<Agendar />, document.getElementById("app")!);
-} else if (path === "/" || path === "") {
+const path = window.location.pathname.replace(/\/+$/, "") || "/";
+
+if (path === "/") {
   render(<Landing />, document.getElementById("app")!);
-} else {
+} else if (path === "/agendar") {
+  render(<Agendar />, document.getElementById("app")!);
+} else if (path.startsWith("/p/")) {
+  const resto = path.slice("/p/".length);
+  const [slug, sub] = resto.split("/");
+  if (!slug) {
+    render(<NaoEncontrada titulo="Não encontramos essa oficina" texto="O endereço pode ter mudado. Peça o link novo para a oficina." />, document.getElementById("app")!);
+  } else if (!sub) {
+    render(<Vitrine slug={slug} />, document.getElementById("app")!);
+  } else if (sub === "agendar") {
+    render(<Agendar slug={slug} />, document.getElementById("app")!);
+  } else {
+    render(<NaoEncontrada />, document.getElementById("app")!);
+  }
+} else if (path === "/painel" || path.startsWith("/painel/")) {
   render(<App />, document.getElementById("app")!);
+} else {
+  render(<NaoEncontrada />, document.getElementById("app")!);
 }

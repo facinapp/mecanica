@@ -1,14 +1,50 @@
-/** Cliente HTTP mínimo do facin-mecanica (fetch + JSON). */
+/** Cliente HTTP da oficina. Erro de rede nunca aparece em inglês. */
+
+const TOKEN_KEY = "facin.mecanica.token";
+
+export function getToken(): string {
+  try { return localStorage.getItem(TOKEN_KEY) ?? ""; } catch { return ""; }
+}
+
+export function setToken(token: string): void {
+  localStorage.setItem(TOKEN_KEY, token);
+}
+
+export function clearToken(): void {
+  localStorage.removeItem(TOKEN_KEY);
+}
+
+let aoNaoAutorizado = () => {};
+
+export function setUnauthorizedHandler(fn: () => void): void {
+  aoNaoAutorizado = fn;
+}
+
+const SEM_SESSAO = ["/api/auth/login", "/api/auth/cadastro", "/api/auth/pin", "/api/auth/ativar", "/api/auth/recuperar", "/api/auth/status"];
 
 export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(path, {
-    method,
-    headers: { "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const data = await res.json().catch(() => ({}));
+  const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
+  const token = getToken();
+  if (token) headers.authorization = `Bearer ${token}`;
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new Error("Não consegui falar com a oficina. Verifique a conexão e tente de novo.");
+  }
+  const data = await res.json().catch(() => ({} as { error?: string }));
+  const login = SEM_SESSAO.some((p) => path === p || path.startsWith(`${p}?`));
+  if (res.status === 401 && !login) aoNaoAutorizado();
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Erro ${res.status}`);
+    const msg = data.error;
+    if (!msg || /failed to fetch|network|unexpected token/i.test(msg)) {
+      throw new Error("Não deu certo agora. Tente de novo.");
+    }
+    throw new Error(msg);
   }
   return data as T;
 }
@@ -20,12 +56,33 @@ export interface Servico {
   duration: number;
   price: number;
   category: string;
+  active?: number;
 }
 
 export interface Mecanico {
   id: number;
   name: string;
   title: string;
+  phone?: string;
+  comissao_percent?: number;
+  active?: number;
+}
+
+export interface Cliente {
+  id: number;
+  name: string;
+  phone: string;
+  email: string;
+  notes: string;
+}
+
+export interface Veiculo {
+  id: number;
+  plate: string;
+  brand: string;
+  model: string;
+  year: number | null;
+  client_id: number;
 }
 
 export interface Order {
@@ -60,4 +117,49 @@ export interface Part {
   cost: number;
   stock: number;
   low_stock_alert: number;
+}
+
+export interface DiaHorario {
+  aberto: boolean;
+  inicio: string;
+  fim: string;
+}
+
+export interface Configuracoes {
+  nome: string;
+  whatsapp: string;
+  telefone: string;
+  endereco: string;
+  pix_chave: string;
+  pix_nome: string;
+  pix_cidade: string;
+  email_controlador: string;
+  antecedencia_minima_min: number;
+  intervalo_min: number;
+  horarios: Record<string, DiaHorario>;
+}
+
+export interface OficinaPublica {
+  encontrada: boolean;
+  slug: string;
+  nome: string;
+  endereco: string;
+  telefone: string;
+  whatsapp: string;
+  whatsapp_link: string;
+  horarios: Record<string, DiaHorario>;
+  horario_resumo: string;
+  dias: string[];
+  servicos: Servico[];
+  mecanicos: Mecanico[];
+  error?: string;
+}
+
+export interface Sessao {
+  token: string;
+  tenant: string;
+  nome: string;
+  slug: string;
+  email?: string;
+  tem_pin: boolean;
 }
