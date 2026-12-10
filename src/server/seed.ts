@@ -1,89 +1,125 @@
 import { get, run } from "./db.ts";
 
 /**
- * Seed do piloto — dados de EXEMPLO, em PT-BR, sem nada inventado como
- * real: mecânicos, serviços, peças, clientes e veículos com placa
- * Mercosul. Preços em R$ são de exemplo para o piloto; os reais entram
- * com o cadastro do dono. Roda na primeira request de cada isolate, só
- * enquanto a tabela está vazia — um redeploy nunca ressuscita uma linha
- * apagada, e o contador nunca é zerado.
+ * Seed de exemplo em PT-BR. O piloto (tenant default) leva clientes e
+ * veículos. Oficina nova recebe o mesmo catálogo (serviços, peças,
+ * mecânicos) em linhas próprias, sem os clientes de outra oficina.
  */
 
-type MechanicSeed = [id: number, name: string, title: string, color: string, comissao: number];
-type ServiceSeed = [id: number, name: string, description: string, duration: number, price: number, category: string];
-type PartSeed = [id: number, name: string, brand: string, sku: string, price: number, cost: number, stock: number];
-type ClientSeed = [id: number, name: string, phone: string];
-type VehicleSeed = [id: number, clientId: number, brand: string, model: string, year: number, plate: string];
+type Row = Record<string, string | number | null>;
 
-const MECHANICS: MechanicSeed[] = [
-  [1, "Marcos", "Mecânico e dono", "#15803d", 0],
-  [2, "Paulo", "Mecânico", "#2563eb", 10],
-  [3, "André", "Mecânico", "#d97706", 10],
-  [4, "Tiago", "Auxiliar", "#7c3aed", 5],
+const MECHANICS: Row[] = [
+  { name: "Marcos", title: "Mecânico e dono", color: "#12663D", comissao_percent: 0 },
+  { name: "Paulo", title: "Mecânico", color: "#0D4F2F", comissao_percent: 10 },
+  { name: "André", title: "Mecânico", color: "#3F6B4E", comissao_percent: 10 },
+  { name: "Tiago", title: "Auxiliar", color: "#8A6A32", comissao_percent: 5 },
 ];
 
-const SERVICES: ServiceSeed[] = [
-  [1, "Troca de óleo", "Troca do óleo do motor e do filtro de óleo.", 60, 180, "Revisão"],
-  [2, "Revisão completa", "Revisão geral: óleo, filtros, freios, suspensão e fluidos.", 180, 450, "Revisão"],
-  [3, "Freios", "Pastilhas, discos e fluido de freio: inspeção e troca.", 120, 320, "Freios"],
-  [4, "Alinhamento + balanceamento", "Alinhamento 3D e balanceamento das quatro rodas.", 90, 160, "Suspensão"],
-  [5, "Troca de filtro", "Filtro de ar, de combustível e de cabine.", 45, 120, "Revisão"],
-  [6, "Troca de correia dentada", "Correia dentada + tensionador.", 240, 650, "Motor"],
-  [7, "Ar-condicionado", "Higienização, recarga de gás e troca do filtro de cabine.", 90, 280, "Conforto"],
-  [8, "Diagnóstico eletrônico", "Scanner: leitura de falhas e sensores.", 60, 150, "Elétrica"],
+const SERVICES: Row[] = [
+  { name: "Troca de óleo", description: "Troca do óleo do motor e do filtro de óleo.", duration: 60, price: 180, category: "Revisão" },
+  { name: "Revisão completa", description: "Revisão geral: óleo, filtros, freios, suspensão e fluidos.", duration: 180, price: 450, category: "Revisão" },
+  { name: "Freios", description: "Pastilhas, discos e fluido de freio: inspeção e troca.", duration: 120, price: 320, category: "Freios" },
+  { name: "Alinhamento e balanceamento", description: "Alinhamento e balanceamento das quatro rodas.", duration: 90, price: 160, category: "Suspensão" },
+  { name: "Troca de filtro", description: "Filtro de ar, de combustível e de cabine.", duration: 45, price: 120, category: "Revisão" },
+  { name: "Troca de correia dentada", description: "Correia dentada e tensionador.", duration: 240, price: 650, category: "Motor" },
+  { name: "Ar-condicionado", description: "Higienização, recarga de gás e troca do filtro de cabine.", duration: 90, price: 280, category: "Conforto" },
+  { name: "Diagnóstico eletrônico", description: "Leitura de falhas e sensores.", duration: 60, price: 150, category: "Elétrica" },
 ];
 
-const PARTS: PartSeed[] = [
-  [1, "Óleo de motor 5W30 (1 L)", "Lubrax", "OL-5W30", 42, 28, 24],
-  [2, "Filtro de óleo", "Mann", "FO-110", 35, 18, 18],
-  [3, "Pastilha de freio dianteira", "Brembo", "PF-DIAN", 180, 110, 8],
-  [4, "Filtro de ar", "Mann", "FA-220", 55, 30, 12],
-  [5, "Filtro de combustível", "Mann", "FC-330", 48, 26, 10],
-  [6, "Correia dentada", "Gates", "CD-440", 220, 140, 4],
-  [7, "Fluido de freio DOT 4 (500 ml)", "Brembo", "FF-DOT4", 32, 18, 15],
-  [8, "Vela de ignição", "NGK", "VG-550", 28, 15, 20],
+const PARTS: Row[] = [
+  { name: "Óleo de motor 5W30 (1 L)", brand: "Lubrax", sku: "OL-5W30", price: 42, cost: 28, stock: 24 },
+  { name: "Filtro de óleo", brand: "Mann", sku: "FO-110", price: 35, cost: 18, stock: 18 },
+  { name: "Pastilha de freio dianteira", brand: "Brembo", sku: "PF-DIAN", price: 180, cost: 110, stock: 8 },
+  { name: "Filtro de ar", brand: "Mann", sku: "FA-220", price: 55, cost: 30, stock: 12 },
+  { name: "Filtro de combustível", brand: "Mann", sku: "FC-330", price: 48, cost: 26, stock: 10 },
+  { name: "Correia dentada", brand: "Gates", sku: "CD-440", price: 220, cost: 140, stock: 4 },
+  { name: "Fluido de freio DOT 4 (500 ml)", brand: "Brembo", sku: "FF-DOT4", price: 32, cost: 18, stock: 15 },
+  { name: "Vela de ignição", brand: "NGK", sku: "VG-550", price: 28, cost: 15, stock: 20 },
 ];
 
-const CLIENTS: ClientSeed[] = [
-  [1, "João Silva", "(11) 98765-4321"],
-  [2, "Maria Santos", "(11) 97654-3210"],
-  [3, "Carlos Oliveira", "(21) 96543-2109"],
-  [4, "Ana Souza", "(31) 95432-1098"],
+const CLIENTS: Row[] = [
+  { name: "João Silva", phone: "(11) 98765-4321" },
+  { name: "Maria Santos", phone: "(11) 97654-3210" },
+  { name: "Carlos Oliveira", phone: "(21) 96543-2109" },
+  { name: "Ana Souza", phone: "(31) 95432-1098" },
 ];
 
-const VEHICLES: VehicleSeed[] = [
-  [1, 1, "Volkswagen", "Gol 1.0", 2018, "ABC1D23"],
-  [2, 1, "Fiat", "Argo 1.3", 2021, "DEF2E45"],
-  [3, 2, "Chevrolet", "Onix 1.0", 2020, "GHI3F67"],
-  [4, 3, "Toyota", "Corolla 2.0", 2019, "JKL4G89"],
-  [5, 4, "Hyundai", "HB20 1.0", 2022, "MNO5H12"],
+const VEHICLES: Row[] = [
+  { client_index: 0, brand: "Volkswagen", model: "Gol 1.0", year: 2018, plate: "ABC1D23" },
+  { client_index: 0, brand: "Fiat", model: "Argo 1.3", year: 2021, plate: "DEF2E45" },
+  { client_index: 1, brand: "Chevrolet", model: "Onix 1.0", year: 2020, plate: "GHI3F67" },
+  { client_index: 2, brand: "Toyota", model: "Corolla 2.0", year: 2019, plate: "JKL4G89" },
+  { client_index: 3, brand: "Hyundai", model: "HB20 1.0", year: 2022, plate: "MNO5H12" },
 ];
 
-async function seedIfEmpty(table: string, columns: string[], rows: readonly unknown[][]): Promise<void> {
-  const existing = await get<{ count: number }>(`SELECT COUNT(*) as count FROM ${table}`);
-  if ((existing?.count ?? 0) > 0) return;
-  const placeholders = rows.map(() => `(${columns.map(() => "?").join(", ")})`).join(", ");
+async function insertRow(table: string, row: Row): Promise<number> {
+  const cols = Object.keys(row);
+  const vals = cols.map((c) => row[c]);
+  const inserted = await run(
+    `INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`,
+    vals,
+  );
+  return Number(inserted.lastInsertRowid);
+}
+
+/**
+ * Catálogo inicial da oficina. `comClientes` só no piloto: uma oficina
+ * nova não herda nome, telefone nem placa de outra.
+ */
+export async function seedTenant(tenant: string, comClientes: boolean): Promise<void> {
+  const jaTem = await get<{ count: number }>(
+    "SELECT COUNT(*) as count FROM services WHERE tenant_id = ?",
+    [tenant],
+  );
+  if ((jaTem?.count ?? 0) > 0) return;
+
+  for (const m of MECHANICS) {
+    await insertRow("mechanics", { tenant_id: tenant, ...m, active: 1 });
+  }
+  for (const s of SERVICES) {
+    await insertRow("services", { tenant_id: tenant, ...s, color: "#12663D", active: 1 });
+  }
+  for (const p of PARTS) {
+    await insertRow("parts", { tenant_id: tenant, ...p, low_stock_alert: 5 });
+  }
+  if (!comClientes) return;
+  const clientIds: number[] = [];
+  for (const c of CLIENTS) {
+    clientIds.push(await insertRow("clients", { tenant_id: tenant, ...c, email: "" }));
+  }
+  for (const v of VEHICLES) {
+    const { client_index, ...rest } = v;
+    await insertRow("vehicles", {
+      tenant_id: tenant,
+      client_id: clientIds[Number(client_index)],
+      ...rest,
+    });
+  }
+}
+
+async function ensureDefaultTenant(): Promise<void> {
+  const existing = await get<{ tenant_id: string }>("SELECT tenant_id FROM tenants WHERE tenant_id = 'default'");
+  if (existing) return;
+  let slug = "oficina-piloto";
+  const taken = await get<{ slug: string }>("SELECT slug FROM tenants WHERE slug = ?", [slug]);
+  if (taken) slug = "oficina-piloto-2";
   await run(
-    `INSERT OR IGNORE INTO ${table} (${columns.join(", ")}) VALUES ${placeholders}`,
-    rows.flat(),
+    "INSERT INTO tenants (tenant_id, nome, slug) VALUES ('default', 'Oficina Piloto', ?)",
+    [slug],
   );
 }
 
 /**
- * Idempotente. O seed só insere enquanto a tabela está vazia no D1
- * inteiro; as linhas de _meta são INSERT OR IGNORE, então um contador
- * existente nunca é zerado.
+ * Idempotente. O catálogo do piloto só entra enquanto a oficina default
+ * não tem serviço. Um redeploy não ressuscita linha apagada.
  */
 export async function ensureSeeded(): Promise<void> {
   try {
     await run("INSERT OR IGNORE INTO _meta (key, value) VALUES ('order_counter', '0')");
     await run("INSERT OR IGNORE INTO _meta (key, value) VALUES ('order_prefix', 'OS')");
-    await seedIfEmpty("mechanics", ["id", "name", "title", "color", "comissao_percent"], MECHANICS);
-    await seedIfEmpty("services", ["id", "name", "description", "duration", "price", "category"], SERVICES);
-    await seedIfEmpty("parts", ["id", "name", "brand", "sku", "price", "cost", "stock"], PARTS);
-    await seedIfEmpty("clients", ["id", "name", "phone"], CLIENTS);
-    await seedIfEmpty("vehicles", ["id", "client_id", "brand", "model", "year", "plate"], VEHICLES);
+    await ensureDefaultTenant();
+    await seedTenant("default", true);
   } catch {
-    // O seed nunca pode falhar uma request; tenta de novo na próxima.
+    // O seed nunca pode derrubar uma request.
   }
 }

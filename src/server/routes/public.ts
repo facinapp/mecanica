@@ -17,13 +17,15 @@
  * com `FACIN_WHATSAPP` (número da oficina) configurado.
  */
 import { Hono } from "hono";
-import { query } from "../db.ts";
-import { addMinutes, findConflicts, toMinutes, type Busy } from "../scheduling.ts";
+import { get, query } from "../db.ts";
+import { type Busy } from "../scheduling.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import { buildPixPayload } from "../lib/pix.ts";
 import { buildWhatsAppLink, confirmMessage } from "../lib/whatsapp.ts";
 import { digitsOnly } from "../../shared/format.ts";
-import { defaultSettings, horarioDoDia } from "../lib/settings.ts";
+import { agora, hojeOficina, proximosDiasAbertos } from "../../shared/calendario.ts";
+import { getSettings, resumoHorario, type Settings } from "../lib/settings.ts";
+import { buildHorarios } from "../lib/availability.ts";
 import { createOrder } from "../lib/create-order.ts";
 
 type Env = {
@@ -46,31 +48,112 @@ function shopWhatsApp(c: { env?: Record<string, unknown> }): string {
   return digitsOnly((c.env?.FACIN_WHATSAPP as string) || "");
 }
 
-function isPastDate(dateISO: string): boolean {
-  const now = new Date();
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  return dateISO < today;
+function isPastDate(dateISO: string, now = agora()): boolean {
+  return dateISO < hojeOficina(now);
+}
+
+async function tenantDoSlug(slug: string): Promise<string | null> {
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(slug)) return null;
+  const row = await get<{ tenant_id: string }>("SELECT tenant_id FROM tenants WHERE slug = ?", [slug]);
+  return row?.tenant_id ?? null;
+}
+
+/** slug na query escolhe a oficina da página pública. Sem slug, vale o tenant do pedido. */
+async function tenantPublico(c: { req: { query: (name: string) => string | undefined }; env?: Record<string, unknown>; get?: (key: string) => unknown }): Promise<{ tenant: string } | { error: string }> {
+  const slug = c.req.query("slug") ?? "";
+  if (slug) {
+    const tenant = await tenantDoSlug(slug);
+    if (!tenant) return { error: "Não encontramos essa oficina." };
+    return { tenant };
+  }
+  return { tenant: tenantId(c as never) };
+}
+
+function whatsappLink(numero: string): string {
+  const d = digitsOnly(numero);
+  if (d.length < 10) return "";
+  const comPais = d.startsWith("55") && d.length >= 12 ? d : `55${d}`;
+  return `https://wa.me/${comPais}`;
+}
+
+async function fichaOficina(tenant: string, env?: Record<string, unknown>) {
+  const settings = await getSettings(tenant);
+  const nomeEnv = (env?.FACIN_SHOP_NAME as string) || "";
+  const waEnv = digitsOnly((env?.FACIN_WHATSAPP as string) || "");
+  const pixEnv = (env?.FACIN_PIX_CHAVE as string) || "";
+  if (!settings.nome && nomeEnv) settings.nome = nomeEnv;
+  if (!settings.whatsapp && waEnv) settings.whatsapp = waEnv;
+  if (!settings.pix_chave && pixEnv) settings.pix_chave = pixEnv;
+  const slugRow = await get<{ slug: string; nome: string }>("SELECT slug, nome FROM tenants WHERE tenant_id = ?", [tenant]);
+  const servicos = await query(
+    "SELECT id, name, description, duration, price, category FROM services WHERE tenant_id = ? AND active = 1 ORDER BY id ASC",
+    [tenant],
+  );
+  const mecanicos = await query(
+    "SELECT id, name, title FROM mechanics WHERE tenant_id = ? AND active = 1 ORDER BY id ASC",
+    [tenant],
+  );
+  const whatsapp = digitsOnly(settings.whatsapp || settings.telefone);
+  return {
+    encontrada: true,
+    tenant,
+    slug: slugRow?.slug ?? "",
+    nome: settings.nome || slugRow?.nome || nomeEnv || "Oficina",
+    endereco: settings.endereco,
+    telefone: settings.telefone,
+    whatsapp,
+    whatsapp_link: whatsappLink(whatsapp),
+    horarios: settings.horarios,
+    horario_resumo: resumoHorario(settings),
+    dias: proximosDiasAbertos(settings.horarios, 12),
+    servicos,
+    mecanicos,
+    settings,
+  };
+}
+
+function semSegredo(ficha: Awaited<ReturnType<typeof fichaOficina>>) {
+  const { settings: _settings, tenant: _tenant, ...publico } = ficha;
+  return publico;
 }
 
 export function registerPublicRoutes(app: Hono<Env>): void {
+  app.get("/api/public/oficina", async (c) => {
+    const alvo = await tenantPublico(c);
+    if ("error" in alvo) return c.json({ encontrada: false, error: alvo.error }, 404);
+    return c.json(semSegredo(await fichaOficina(alvo.tenant, c.env)));
+  });
+
+  app.get("/api/public/oficina/:slug", async (c) => {
+    const tenant = await tenantDoSlug(c.req.param("slug"));
+    if (!tenant) return c.json({ encontrada: false, error: "Não encontramos essa oficina." }, 404);
+    return c.json(semSegredo(await fichaOficina(tenant, c.env)));
+  });
+
   app.get("/api/public/servicos", async (c) => {
+    const alvo = await tenantPublico(c);
+    if ("error" in alvo) return c.json({ error: alvo.error }, 404);
     const rows = await query(
       "SELECT id, name, description, duration, price, category FROM services WHERE tenant_id = ? AND active = 1 ORDER BY id ASC",
-      [tenantId(c)],
+      [alvo.tenant],
     );
     return c.json({ servicos: rows });
   });
 
   app.get("/api/public/mecanicos", async (c) => {
+    const alvo = await tenantPublico(c);
+    if ("error" in alvo) return c.json({ error: alvo.error }, 404);
     const rows = await query(
       "SELECT id, name, title FROM mechanics WHERE tenant_id = ? AND active = 1 ORDER BY id ASC",
-      [tenantId(c)],
+      [alvo.tenant],
     );
     return c.json({ mecanicos: rows });
   });
 
   app.get("/api/public/disponibilidade", async (c) => {
-    const tenant = tenantId(c);
+    const alvo = await tenantPublico(c);
+    if ("error" in alvo) return c.json({ error: alvo.error }, 404);
+    const tenant = alvo.tenant;
     const date = c.req.query("data") ?? "";
     const servicoIds = (c.req.query("servico_ids") ?? "")
       .split(",")
@@ -81,10 +164,7 @@ export function registerPublicRoutes(app: Hono<Env>): void {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || isPastDate(date)) {
       return c.json({ error: "Escolha uma data válida, de hoje em diante." }, 400);
     }
-    const settings = defaultSettings();
-    const dia = horarioDoDia(settings, date);
-    if (!dia.aberto) return c.json({ horarios: [], fechado: true });
-
+    const settings = await getSettings(tenant);
     let duration = 60;
     if (servicoIds.length > 0) {
       const rows = await query<{ duration: number }>(
@@ -94,7 +174,7 @@ export function registerPublicRoutes(app: Hono<Env>): void {
       if (rows.length !== servicoIds.length) {
         return c.json({ error: "Um dos serviços escolhidos não existe." }, 400);
       }
-      duration = rows.reduce((acc, r) => acc + r.duration, 0);
+      duration = rows.reduce((acc, r) => acc + Number(r.duration), 0);
     }
 
     const mechanics = await query<{ id: number; name: string }>(
@@ -102,46 +182,45 @@ export function registerPublicRoutes(app: Hono<Env>): void {
       [tenant],
     );
     const targets = mecanicoId ? mechanics.filter((m) => m.id === mecanicoId) : mechanics;
-    if (targets.length === 0) return c.json({ horarios: [] });
+    if (targets.length === 0) {
+      return c.json({ horarios: [], fechado: false, aviso: "Nenhum mecânico na equipe. A oficina precisa incluir alguém antes de abrir a agenda." });
+    }
 
-    const busyByMechanic = new Map<number, Busy[]>();
+    const busy: Busy[][] = [];
     for (const m of targets) {
       const rows = await query<{ start_time: string; end_time: string; client_name: string | null }>(
         `SELECT o.start_time, o.end_time, cl.name as client_name
-         FROM orders o LEFT JOIN clients cl ON cl.id = o.client_id
+         FROM orders o LEFT JOIN clients cl ON cl.id = o.client_id AND cl.tenant_id = o.tenant_id
          WHERE o.tenant_id = ? AND o.mechanic_id = ? AND o.scheduled_date = ? AND o.status != 'cancelado'`,
         [tenant, m.id, date],
       );
-      busyByMechanic.set(
-        m.id,
-        rows.map((r): Busy => ({ kind: "order", start_time: r.start_time, end_time: r.end_time, label: r.client_name || "outro agendamento" })),
-      );
+      busy.push(rows.map((r): Busy => ({
+        kind: "order",
+        start_time: String(r.start_time).slice(0, 5),
+        end_time: String(r.end_time).slice(0, 5),
+        label: r.client_name || "outro agendamento",
+      })));
     }
 
-    const openMin = toMinutes(dia.inicio)!;
-    const closeMin = toMinutes(dia.fim)!;
-    const now = new Date();
-    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-    const minStartToday = date === today ? now.getHours() * 60 + now.getMinutes() + settings.antecedencia_minima_min : 0;
-
-    const horarios: string[] = [];
-    for (let start = openMin; start + duration <= closeMin; start += settings.intervalo_min) {
-      if (start < minStartToday) continue;
-      const hh = `${String(Math.floor(start / 60)).padStart(2, "0")}:${String(start % 60).padStart(2, "0")}`;
-      const end = addMinutes(hh, duration);
-      const free = targets.some((m) => findConflicts(hh, end, busyByMechanic.get(m.id) ?? []).length === 0);
-      if (free) horarios.push(hh);
-    }
-    return c.json({ horarios, fechado: false });
+    const resultado = buildHorarios({ dateISO: date, durationMin: duration, settings, busy, now: agora() });
+    return c.json(resultado);
   });
 
   app.post("/api/public/agendamentos", async (c) => {
-    const tenant = tenantId(c);
     let body: Record<string, unknown>;
     try {
       body = await c.req.json();
     } catch {
       return c.json({ error: "Dados inválidos. Tente de novo." }, 400);
+    }
+    const slug = typeof body.slug === "string" ? body.slug : (c.req.query("slug") ?? "");
+    let tenant: string;
+    if (slug) {
+      const achou = await tenantDoSlug(slug);
+      if (!achou) return c.json({ error: "Não encontramos essa oficina." }, 404);
+      tenant = achou;
+    } else {
+      tenant = tenantId(c);
     }
     const result = await createOrder(tenant, {
       nome: String(body.nome ?? ""),
@@ -168,20 +247,20 @@ export function registerPublicRoutes(app: Hono<Env>): void {
     );
     const serviceName = services.map((s) => s.name).join(", ");
 
-    // Pix: só com chave configurada (Fase 1: ausente — nenhum código é gerado).
-    const pixChave = (c.env?.FACIN_PIX_CHAVE as string) || "";
+    const ficha = await fichaOficina(tenant, c.env);
+    const cfg: Settings = ficha.settings;
+    const pixChave = cfg.pix_chave || "";
     const pix = pixChave
       ? buildPixPayload({
           chave: pixChave,
-          nome: (c.env?.FACIN_PIX_NOME as string) || shopName(c),
-          cidade: (c.env?.FACIN_PIX_CIDADE as string) || undefined,
+          nome: cfg.pix_nome || cfg.nome || shopName(c),
+          cidade: cfg.pix_cidade || (c.env?.FACIN_PIX_CIDADE as string) || undefined,
           valor: Number(order.total_price ?? 0),
           txid: String(order.identifier ?? "FACIN"),
         })
       : null;
 
-    // WhatsApp: link de confirmação para o número da oficina, só com ele configurado.
-    const wa = shopWhatsApp(c);
+    const wa = digitsOnly(cfg.whatsapp || cfg.telefone) || shopWhatsApp(c);
     const whatsapp = wa
       ? buildWhatsAppLink(
           wa,
@@ -196,6 +275,6 @@ export function registerPublicRoutes(app: Hono<Env>): void {
         )
       : "";
 
-    return c.json({ order, pix, whatsapp, shop: shopName(c) }, 201);
+    return c.json({ order, pix, whatsapp, shop: ficha.nome || shopName(c) }, 201);
   });
 }

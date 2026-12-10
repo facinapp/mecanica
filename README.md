@@ -5,9 +5,10 @@ Uma oficina, um Worker, um D1. O cliente agenda em 3 passos, sem aplicativo e se
 cadastro; a ordem de serviço (OS) nasce do agendamento, com placa, mecânico,
 serviços, peças e caixa do dia.
 
-> A página é da oficina — "mecânica facinho". A plataforma é **facin.app**.
-> O piloto roda em modo aberto (sem PIN, sem login); o login do dono chega na
-> Fase 2.
+> A página é da oficina. A marca é **facin.app**.
+> O painel exige conta (e-mail e senha) e um PIN de 4 a 6 números.
+> O Cloudflare Access protege as páginas `/painel*`. As APIs do dono
+> exigem o token da conta.
 
 ## Stack
 
@@ -72,7 +73,7 @@ python3 run_wrangler.py deploy
 
 Staging: https://facin-mecanica.facin.workers.dev
 
-## Vars (no `[vars]` do `wrangler.toml` — deploy apaga vars de dashboard)
+## Vars (no `[vars]` do `wrangler.toml`. O deploy apaga variáveis definidas fora do arquivo)
 
 | Var | Valor piloto | Falta (valor real do dono) |
 | --- | --- | --- |
@@ -82,8 +83,8 @@ Staging: https://facin-mecanica.facin.workers.dev
 | `FACIN_PIX_NOME` | ausente | nome do recebedor Pix |
 | `FACIN_PIX_CIDADE` | ausente | cidade do recebedor Pix |
 | `FACIN_WHATSAPP` | ausente | WhatsApp da oficina (só link wa.me) |
-| `FACIN_OWNER_PIN` | — | Fase 2 |
-| `FACIN_JWT_SECRET` | — | Fase 2 |
+| `FACIN_OWNER_PIN` | ausente | o PIN fica no banco, por oficina |
+| `FACIN_JWT_SECRET` | ausente | cada oficina tem `jwt_secret` em `owner_auth` |
 
 Sem `FACIN_PIX_CHAVE`, nenhum código Pix é gerado; sem `FACIN_WHATSAPP`,
 nenhum link de WhatsApp aparece. Nada é inventado como real.

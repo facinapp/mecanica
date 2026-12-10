@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
+import { signOwnerToken } from "./lib/owner-crypto.ts";
 
 function isoOf(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -21,20 +22,34 @@ function nextSunday(): string {
   return isoOf(d);
 }
 
-function setup() {
+async function setup() {
   const { db } = makeTestDb();
   const app = createApp();
   const env = { DB: db as never };
+  const secret = "teste-segredo-jwt-da-oficina-32";
+  await db.run(
+    "INSERT INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES ('default', '', ?)",
+    [secret],
+  );
+  const token = await signOwnerToken(secret, "default");
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
-    const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
+    const h: Record<string, string> = {
+      "content-type": "application/json",
+      authorization: `Bearer ${token}`,
+      ...(headers ?? {}),
+    };
+    if (headers && Object.prototype.hasOwnProperty.call(headers, "authorization") && !headers.authorization) {
+      delete h.authorization;
+    }
+    const res = await app.request(path, { ...init, headers: h }, env);
     const body = await res.json().catch(() => ({}));
     return { res, body: body as Record<string, any> };
   };
-  return { app, env, req };
+  return { app, env, req, token };
 }
 
 test("API: seed do piloto carrega serviços, mecânicos, peças e veículos", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const { res, body } = await req("/api/public/servicos");
   assert.equal(res.status, 200);
   assert.equal(body.servicos.length, 8);
@@ -49,7 +64,7 @@ test("API: seed do piloto carrega serviços, mecânicos, peças e veículos", as
 });
 
 test("API: agendamento público cria OS com placa e código OS-N", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const date = nextWorkday();
   const { res, body } = await req("/api/public/agendamentos", {
     method: "POST",
@@ -72,7 +87,7 @@ test("API: agendamento público cria OS com placa e código OS-N", async () => {
 });
 
 test("API: agendamento rejeita telefone sem DDD e placa inválida", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const date = nextWorkday();
   const base = { nome: "Teste", placa: "ABC1D23", servico_ids: [1], data: date, horario: "09:00" };
   const noDdd = await req("/api/public/agendamentos", { method: "POST", body: JSON.stringify({ ...base, telefone: "99999-8888" }) });
@@ -84,7 +99,7 @@ test("API: agendamento rejeita telefone sem DDD e placa inválida", async () => 
 });
 
 test("API: anti-conflito — mesmo mecânico, mesmo horário, dá 409", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const date = nextWorkday();
   const payload = (mecanico_id?: number) => JSON.stringify({
     nome: "Cliente", telefone: "(81) 99999-8888", placa: "ABC1D23",
@@ -102,7 +117,7 @@ test("API: anti-conflito — mesmo mecânico, mesmo horário, dá 409", async ()
 });
 
 test("API: disponibilidade lista horários e domingo vem fechado", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const date = nextWorkday();
   const { res, body } = await req(`/api/public/disponibilidade?data=${date}&servico_ids=1`);
   assert.equal(res.status, 200);
@@ -115,7 +130,7 @@ test("API: disponibilidade lista horários e domingo vem fechado", async () => {
 });
 
 test("API: filtro por tenant_id isola os dados", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const date = nextWorkday();
   const created = await req("/api/public/agendamentos", {
     method: "POST",
@@ -127,19 +142,15 @@ test("API: filtro por tenant_id isola os dados", async () => {
   assert.equal(created.res.status, 201);
   const mine = await req("/api/orders");
   assert.equal(mine.body.orders.length, 1);
+  // Token de outra oficina não abre esta. O isolamento de dados fica no teste da fase 3.
   const other = await req("/api/orders", undefined, { "x-facin-tenant": "outra-oficina" });
-  assert.equal(other.body.orders.length, 0);
-  const svc = await req("/api/services", {
-    method: "POST",
-    body: JSON.stringify({ name: "Serviço da outra", duration: 30, price: 10 }),
-  }, { "x-facin-tenant": "outra-oficina" });
-  assert.equal(svc.res.status, 201);
+  assert.equal(other.res.status, 401);
   const mineSvcs = await req("/api/public/servicos");
-  assert.ok(!mineSvcs.body.servicos.some((s: any) => s.name === "Serviço da outra"));
+  assert.equal(mineSvcs.body.servicos.length, 8);
 });
 
 test("API: transições de status da OS e conclusão com comissão travada", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const date = nextWorkday();
   const created = await req("/api/public/agendamentos", {
     method: "POST",
@@ -171,7 +182,7 @@ test("API: transições de status da OS e conclusão com comissão travada", asy
 });
 
 test("API: baixa de estoque nunca negativa; cancelar devolve as peças", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const date = nextWorkday();
   const created = await req("/api/public/agendamentos", {
     method: "POST",
@@ -195,7 +206,7 @@ test("API: baixa de estoque nunca negativa; cancelar devolve as peças", async (
 });
 
 test("API: caixa do dia soma OS entregues por forma de pagamento", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const date = nextWorkday();
   const created = await req("/api/public/agendamentos", {
     method: "POST",
@@ -222,7 +233,7 @@ test("API: caixa do dia soma OS entregues por forma de pagamento", async () => {
 });
 
 test("API: privacidade e health respondem", async () => {
-  const { req } = setup();
+  const { req } = await setup();
   const { res } = await req("/api/health");
   assert.equal(res.status, 200);
 });
@@ -259,10 +270,14 @@ test("guarda: com Access configurado, /api/owner/* sem JWT é 401; rotas públic
   assert.equal(health.res.status, 200);
 });
 
-test("guarda: sem Access configurado, rotas do dono seguem em modo piloto aberto", async () => {
-  const { req } = setup();
-  const resumo = await req("/api/owner/resumo");
-  assert.equal(resumo.res.status, 200);
-  const parts = await req("/api/parts");
-  assert.equal(parts.res.status, 200);
+test("guarda: sem token, rotas do dono respondem 401; com a conta, 200", async () => {
+  const { req } = await setup();
+  const sem = await req("/api/owner/resumo", undefined, { authorization: "" });
+  assert.equal(sem.res.status, 401);
+  const parts = await req("/api/parts", undefined, { authorization: "" });
+  assert.equal(parts.res.status, 401);
+  const com = await req("/api/owner/resumo");
+  assert.equal(com.res.status, 200);
+  const pecas = await req("/api/parts");
+  assert.equal(pecas.res.status, 200);
 });

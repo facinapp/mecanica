@@ -1,80 +1,29 @@
 import { useEffect, useState } from "preact/hooks";
-import { api, type Servico, type Mecanico } from "../api.ts";
-import { formatBRL } from "../../shared/format.ts";
+import { api, type OficinaPublica } from "../api.ts";
+import { Erro, Esqueleto } from "../ui.tsx";
+import { OficinaView } from "./oficina-view.tsx";
 
 export function Landing() {
-  const [servicos, setServicos] = useState<Servico[]>([]);
-  const [mecanicos, setMecanicos] = useState<Mecanico[]>([]);
+  const [oficina, setOficina] = useState<OficinaPublica | null>(null);
+  const [erro, setErro] = useState("");
+  const [carregando, setCarregando] = useState(true);
 
-  useEffect(() => {
-    api<{ servicos: Servico[] }>("GET", "/api/public/servicos").then((d) => setServicos(d.servicos)).catch(() => {});
-    api<{ mecanicos: Mecanico[] }>("GET", "/api/public/mecanicos").then((d) => setMecanicos(d.mecanicos)).catch(() => {});
-  }, []);
+  function carregar() {
+    setCarregando(true);
+    setErro("");
+    api<OficinaPublica>("GET", "/api/public/oficina")
+      .then(setOficina)
+      .catch((e) => setErro(e instanceof Error ? e.message : "Não consegui carregar a oficina."))
+      .finally(() => setCarregando(false));
+  }
 
-  return (
-    <div class="min-h-dvh">
-      <header class="mx-auto flex max-w-3xl items-center justify-between px-5 py-5">
-        <p class="text-xl font-extrabold tracking-tight text-pine">facin<span class="text-ink">.app</span></p>
-        <a href="/painel" class="text-sm font-semibold text-stone-warm underline underline-offset-4">Área da oficina</a>
-      </header>
+  useEffect(() => { carregar(); }, []);
 
-      <main class="mx-auto max-w-3xl px-5 pb-16">
-        <p class="mt-6 inline-block rounded-full bg-green-100 px-3 py-1 text-xs font-bold uppercase tracking-wide text-pine-dark">
-          Oficina mecânica
-        </p>
-        <h1 class="font-display mt-4 text-5xl leading-[1.05] font-bold tracking-tight">
-          Agende seu horário
-        </h1>
-        <p class="mt-4 text-lg leading-relaxed text-stone-warm">
-          Revisão, troca de óleo, freios, alinhamento. Escolha o serviço, o mecânico e o horário.
-          Sem aplicativo, sem cadastro.
-        </p>
-        <a
-          href="/agendar"
-          class="mt-8 flex min-h-14 items-center justify-center rounded-2xl bg-pine px-6 text-lg font-bold text-white shadow-lg shadow-green-900/20 transition hover:bg-pine-dark"
-        >
-          Agendar meu horário →
-        </a>
-
-        <h2 class="mt-14 text-2xl font-bold tracking-tight">Serviços</h2>
-        <div class="mt-4 grid gap-3 sm:grid-cols-2">
-          {servicos.map((s) => (
-            <a key={s.id} href="/agendar" class="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm transition hover:shadow-md">
-              <p class="text-xs font-bold uppercase tracking-wide text-pine">{s.category}</p>
-              <p class="mt-1 text-lg font-bold">{s.name}</p>
-              <p class="mt-1 text-sm leading-relaxed text-stone-warm">{s.description}</p>
-              <p class="mt-3 text-sm font-semibold">
-                {formatBRL(s.price)}, {s.duration} min
-              </p>
-            </a>
-          ))}
-          {servicos.length === 0 && <p class="text-stone-warm">Carregando serviços…</p>}
-        </div>
-
-        <h2 class="mt-14 text-2xl font-bold tracking-tight">Quem cuida do seu carro</h2>
-        <div class="mt-4 flex flex-wrap gap-2">
-          {mecanicos.map((m) => (
-            <span key={m.id} class="rounded-full border border-stone-200 bg-white px-4 py-2 text-sm font-semibold">
-              {m.name}, <span class="font-normal text-stone-warm">{m.title}</span>
-            </span>
-          ))}
-        </div>
-
-        <div class="mt-14 rounded-2xl bg-pine p-6 text-white">
-          <p class="font-display text-2xl font-bold">O preço já está na tela.</p>
-          <p class="mt-2 text-green-100">
-            Cada serviço mostra o valor. Você escolhe sabendo quanto custa.
-          </p>
-          <a href="/agendar" class="mt-4 inline-block rounded-xl bg-white px-5 py-3 font-bold text-pine-dark">
-            Agendar agora
-          </a>
-        </div>
-      </main>
-
-      <footer class="border-t border-stone-200 py-6 text-center text-sm text-stone-warm">
-        <p>mecanica.facin.app. Agendamento e gestão para oficinas mecânicas.</p>
-        <p class="mt-1"><a href="/privacidade" class="underline underline-offset-4">Política de Privacidade</a></p>
-      </footer>
-    </div>
-  );
+  if (carregando) {
+    return <div class="shell"><div class="pad" style="padding-top:24px"><Esqueleto linhas={4} /></div></div>;
+  }
+  if (erro || !oficina) {
+    return <div class="shell"><div class="pad" style="padding-top:24px"><Erro mensagem={erro || "Não consegui carregar a oficina."} onTentar={carregar} /></div></div>;
+  }
+  return <OficinaView oficina={oficina} agendarHref="/agendar" />;
 }

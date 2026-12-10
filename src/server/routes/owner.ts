@@ -1,9 +1,6 @@
 /**
- * Rotas do dono — painel da oficina.
- *
- * FASE 1: abertas (modo piloto, sem PIN — como a barbearia pré-Fase 2).
- * O login do dono por PIN + guarda de rota chega na Fase 2; até lá o
- * painel só existe no staging e a /agendar é a superfície pública.
+ * Rotas do dono. Exigem o token da conta (e-mail/senha ou PIN).
+ * Sem token, 401. O tenant do token precisa ser o tenant do pedido.
  *
  * GET  /api/owner/resumo?data=     Hoje: total do dia, próximas OS, caixa
  * GET  /api/owner/caixa?data=      OS entregues do dia por forma de pagamento
@@ -27,6 +24,8 @@ import {
   applyStockDecrement, applyStockReturn, summarizeCaixa,
 } from "../lib/orders.ts";
 import { digitsOnly } from "../../shared/format.ts";
+import { hojeOficina } from "../../shared/calendario.ts";
+import { DIAS_SEMANA, getSettings, saveSettings, type SettingsPatch } from "../lib/settings.ts";
 
 type Env = {
   Bindings: {
@@ -37,8 +36,7 @@ type Env = {
 };
 
 function todayISO(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  return hojeOficina();
 }
 
 async function orderDetail(tenant: string, id: number) {
@@ -143,7 +141,63 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
       [tenant, date],
     );
     const orders = await listOrders(tenant, date, "entregue");
-    return c.json({ data: date, caixa: summarizeCaixa(rows), orders });
+    const fechamento = await get<{ total: number; fechado_em: string }>(
+      "SELECT total, fechado_em FROM caixa_fechamentos WHERE tenant_id = ? AND data = ?",
+      [tenant, date],
+    );
+    return c.json({
+      data: date,
+      caixa: summarizeCaixa(rows),
+      orders,
+      fechado: !!fechamento,
+      fechado_em: fechamento?.fechado_em ?? "",
+    });
+  });
+
+  app.post("/api/owner/caixa/fechar", async (c) => {
+    const tenant = tenantId(c);
+    let body: Record<string, unknown> = {};
+    try { body = await c.req.json(); } catch { body = {}; }
+    const date = typeof body.data === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.data) ? body.data : todayISO();
+    const rows = await query<{ forma_pagamento: string; total_price: number; comissao_valor: number; mechanic_name: string | null }>(
+      `SELECT o.forma_pagamento, o.total_price, o.comissao_valor, m.name as mechanic_name
+       FROM orders o LEFT JOIN mechanics m ON m.id = o.mechanic_id
+       WHERE o.tenant_id = ? AND o.scheduled_date = ? AND o.status = 'entregue'`,
+      [tenant, date],
+    );
+    const caixa = summarizeCaixa(rows);
+    await run(
+      `INSERT INTO caixa_fechamentos (tenant_id, data, total, fechado_em) VALUES (?, ?, ?, datetime('now'))
+       ON CONFLICT(tenant_id, data) DO UPDATE SET total = excluded.total, fechado_em = datetime('now')`,
+      [tenant, date, caixa.total],
+    );
+    const fechamento = await get<{ fechado_em: string }>(
+      "SELECT fechado_em FROM caixa_fechamentos WHERE tenant_id = ? AND data = ?",
+      [tenant, date],
+    );
+    return c.json({ ok: true, data: date, total: caixa.total, fechado: true, fechado_em: fechamento?.fechado_em ?? "" });
+  });
+
+  app.get("/api/owner/configuracoes", async (c) => {
+    const tenant = tenantId(c);
+    const settings = await getSettings(tenant);
+    const oficina = await get<{ slug: string; nome: string }>("SELECT slug, nome FROM tenants WHERE tenant_id = ?", [tenant]);
+    const conta = await get<{ email: string }>("SELECT email FROM tenant_contas WHERE tenant_id = ? LIMIT 1", [tenant]);
+    return c.json({
+      configuracoes: settings,
+      slug: oficina?.slug ?? "",
+      email: conta?.email ?? "",
+      dias_semana: DIAS_SEMANA,
+    });
+  });
+
+  app.put("/api/owner/configuracoes", async (c) => {
+    const tenant = tenantId(c);
+    let body: SettingsPatch;
+    try { body = await c.req.json(); } catch { return c.json({ error: "Dados inválidos. Tente de novo." }, 400); }
+    const saved = await saveSettings(tenant, body);
+    if (!saved.ok) return c.json({ error: saved.error }, 400);
+    return c.json({ configuracoes: saved.settings });
   });
 
   app.get("/api/orders", async (c) => {
