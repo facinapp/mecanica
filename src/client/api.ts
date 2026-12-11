@@ -22,6 +22,14 @@ export function setUnauthorizedHandler(fn: () => void): void {
 
 const SEM_SESSAO = ["/api/auth/login", "/api/auth/cadastro", "/api/auth/pin", "/api/auth/ativar", "/api/auth/recuperar", "/api/auth/status"];
 
+export class ErroApi extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
   const token = getToken();
@@ -41,10 +49,10 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
   if (res.status === 401 && !login) aoNaoAutorizado();
   if (!res.ok) {
     const msg = data.error;
-    if (!msg || /failed to fetch|network|unexpected token/i.test(msg)) {
-      throw new Error("Não deu certo agora. Tente de novo.");
-    }
-    throw new Error(msg);
+    const texto = !msg || /failed to fetch|network|unexpected token/i.test(msg)
+      ? "Não deu certo agora. Tente de novo."
+      : msg;
+    throw new ErroApi(res.status, texto);
   }
   return data as T;
 }
@@ -152,7 +160,35 @@ export interface OficinaPublica {
   dias: string[];
   servicos: Servico[];
   mecanicos: Mecanico[];
+  mostrar_marca?: boolean;
+  marca_linha?: string;
   error?: string;
+}
+
+export interface PlanoVista {
+  plano: "gratis" | "pago";
+  degrau: "oficina" | "equipe";
+  estado: "folga" | "aviso" | "carencia" | "limite" | "pago";
+  mes: string;
+  uso: number;
+  teto: number;
+  carencia_ate: string;
+  bloqueia_nova_os: boolean;
+  mostrar_marca: boolean;
+  marca_linha: string;
+  usuarios_usados: number;
+  usuarios_limite: number;
+  usuarios_extras: number;
+  expirado: boolean;
+  aviso_preco?: string;
+  proposta?: { id: string; nome: string; detalhe: string; valor: string; anual: string }[];
+  recursos: {
+    relatorios: boolean;
+    caixa_periodo: boolean;
+    recados: boolean;
+    estoque_periodo: boolean;
+    retornos: boolean;
+  };
 }
 
 export interface Sessao {

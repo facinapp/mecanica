@@ -13,6 +13,7 @@ import { addMinutes, findConflicts, describeConflicts, type Busy } from "../sche
 import { nextOrderIdentifier } from "./identifiers.ts";
 import { getSettings, horarioDoDia } from "./settings.ts";
 import { normalizarHora } from "./availability.ts";
+import { podeAbrirOs, registrarOsCriada } from "./plano.ts";
 
 export interface CreateOrderInput {
   nome: string;
@@ -31,7 +32,7 @@ export interface CreateOrderInput {
 
 export type CreateOrderResult =
   | { ok: true; order: Record<string, unknown> }
-  | { ok: false; status: number; error: string; conflicts?: Busy[] };
+  | { ok: false; status: 400 | 403 | 409; error: string; conflicts?: Busy[] };
 
 function isPastDate(dateISO: string, now: Date): boolean {
   return dateISO < hojeOficina(now);
@@ -160,6 +161,9 @@ export async function createOrder(tenant: string, input: CreateOrderInput): Prom
     vehicleId = Number(v.lastInsertRowid);
   }
 
+  const liberado = await podeAbrirOs(tenant, now);
+  if (!liberado.ok) return liberado;
+
   const identifier = await nextOrderIdentifier(tenant);
   const inserted = await run(
     `INSERT INTO orders (tenant_id, identifier, client_id, vehicle_id, mechanic_id, status,
@@ -168,6 +172,7 @@ export async function createOrder(tenant: string, input: CreateOrderInput): Prom
     [tenant, identifier, clientId, vehicleId, mechanic.id, input.data, input.horario, endTime, totalPrice, (input.notes ?? "").trim()],
   );
   const orderId = Number(inserted.lastInsertRowid);
+  await registrarOsCriada(tenant, orderId, now);
   for (const s of ordered) {
     await run(
       "INSERT INTO order_services (tenant_id, order_id, service_id, price, duration) VALUES (?, ?, ?, ?, ?)",
