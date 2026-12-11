@@ -117,6 +117,9 @@ export function Agendar(props: { slug?: string }) {
               </button>
             )}
             <a class="btn-quiet" href={props.slug ? `/p/${props.slug}` : "/"}>Voltar</a>
+            {oficina?.mostrar_marca !== false && (
+              <p style="margin:16px 0 0;font-weight:650;color:#12663D">{oficina?.marca_linha || "Horário marcado pelo facin.app"}</p>
+            )}
           </div>
         </div>
       </div>
@@ -131,10 +134,10 @@ export function Agendar(props: { slug?: string }) {
     <div class="shell">
       <header class="top">
         <div class="brand-row">
-          <Marca />
+          {oficina?.mostrar_marca !== false && <Marca />}
           <div>
-            <p class="brand">facin.app</p>
-            <p class="shop">{oficina?.nome || "Agendar"}</p>
+            {oficina?.mostrar_marca !== false && <p class="brand">facin.app</p>}
+            <p class={oficina?.mostrar_marca === false ? "brand" : "shop"} style={oficina?.mostrar_marca === false ? "color:#181715" : ""}>{oficina?.nome || "Agendar"}</p>
           </div>
           <a href={props.slug ? `/p/${props.slug}` : "/"} style="margin-left:auto;color:#12663D;font-weight:650;text-decoration:none">Voltar</a>
         </div>
@@ -236,6 +239,9 @@ export function Agendar(props: { slug?: string }) {
               <button type="button" class="btn-primary" disabled={ocupado} onClick={confirmar}>{ocupado ? "Agendando…" : "Confirmar"}</button>
             </div>
           </div>
+        )}
+        {oficina?.mostrar_marca !== false && (
+          <p class="rodape">{oficina?.marca_linha || "Horário marcado pelo facin.app"}</p>
         )}
       </div>
     </div>

@@ -19,6 +19,11 @@ export function definirRelogioParaTestes(fn: (() => Date) | null): void {
 
 const SEMANA_CURTA = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
 
+/** Mês civil da oficina, `AAAA-MM`, no fuso de São Paulo. */
+export function mesOficina(now: Date = agora()): string {
+  return hojeOficina(now).slice(0, 7);
+}
+
 export function hojeOficina(now: Date = agora()): string {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: OFICINA_TZ,

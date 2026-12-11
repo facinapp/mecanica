@@ -1,15 +1,17 @@
 import { useEffect, useState } from "preact/hooks";
-import { api, type Order, type Part } from "../api.ts";
+import { api, type Order, type Part, type PlanoVista } from "../api.ts";
 import { formatBRL } from "../../shared/format.ts";
 import { DiaStepper, Erro, Esqueleto, Titulo, Vazio } from "../ui.tsx";
 import { hojeOficina } from "../../shared/calendario.ts";
 import { OrderCard } from "../components/order-card.tsx";
+import { FaixaPlano } from "../components/faixa-plano.tsx";
 
 export function HojeScreen() {
   const [dia, setDia] = useState(hojeOficina());
   const [resumo, setResumo] = useState<any>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [parts, setParts] = useState<Part[]>([]);
+  const [plano, setPlano] = useState<PlanoVista | null>(null);
   const [erro, setErro] = useState("");
   const [carregando, setCarregando] = useState(true);
 
@@ -20,10 +22,12 @@ export function HojeScreen() {
       api<any>("GET", `/api/owner/resumo?data=${dia}`),
       api<{ orders: Order[] }>("GET", `/api/orders?data=${dia}`),
       api<{ parts: Part[] }>("GET", "/api/parts"),
-    ]).then(([r, o, p]) => {
+      api<PlanoVista>("GET", "/api/owner/plano"),
+    ]).then(([r, o, p, pl]) => {
       setResumo(r);
       setOrders(o.orders);
       setParts(p.parts);
+      setPlano(pl);
     }).catch((e) => setErro(e instanceof Error ? e.message : "Não consegui carregar o dia."))
       .finally(() => setCarregando(false));
   }
@@ -36,6 +40,7 @@ export function HojeScreen() {
   return (
     <div>
       <Titulo titulo="Hoje na oficina" lede="Carros do dia, o que está em aberto e o que já entrou." />
+      {plano && <FaixaPlano plano={plano} />}
       <div style="margin-top:16px"><DiaStepper iso={dia} onChange={setDia} /></div>
       {erro && <div style="margin-top:12px"><Erro mensagem={erro} onTentar={carregar} /></div>}
       {carregando && <Esqueleto />}

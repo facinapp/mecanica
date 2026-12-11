@@ -12,8 +12,11 @@ import { ServicosScreen } from "./screens/servicos-screen.tsx";
 import { MecanicosScreen } from "./screens/mecanicos-screen.tsx";
 import { CaixaScreen } from "./screens/caixa-screen.tsx";
 import { AjustesScreen } from "./screens/ajustes-screen.tsx";
+import { PlanoScreen } from "./screens/plano-screen.tsx";
+import { RelatoriosScreen } from "./screens/relatorios-screen.tsx";
+import { RecadosScreen } from "./screens/recados-screen.tsx";
 
-type Aba = "hoje" | "ordens" | "veiculos" | "clientes" | "pecas" | "servicos" | "mecanicos" | "caixa" | "ajustes";
+type Aba = "hoje" | "ordens" | "veiculos" | "clientes" | "pecas" | "servicos" | "mecanicos" | "caixa" | "relatorios" | "recados" | "plano" | "ajustes";
 
 const ABAS: { id: Aba; label: string }[] = [
   { id: "hoje", label: "Hoje" },
@@ -24,6 +27,9 @@ const ABAS: { id: Aba; label: string }[] = [
   { id: "servicos", label: "Serviços" },
   { id: "mecanicos", label: "Mecânicos" },
   { id: "caixa", label: "Caixa" },
+  { id: "relatorios", label: "Relatórios" },
+  { id: "recados", label: "Recados" },
+  { id: "plano", label: "Plano" },
   { id: "ajustes", label: "Ajustes" },
 ];
 
@@ -91,6 +97,9 @@ export function App() {
         {aba === "servicos" && <ServicosScreen />}
         {aba === "mecanicos" && <MecanicosScreen />}
         {aba === "caixa" && <CaixaScreen />}
+        {aba === "relatorios" && <RelatoriosScreen />}
+        {aba === "recados" && <RecadosScreen />}
+        {aba === "plano" && <PlanoScreen />}
         {aba === "ajustes" && <AjustesScreen sessao={sessao} onSessao={setSessao} onSair={sair} />}
       </main>
     </div>

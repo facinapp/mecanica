@@ -83,6 +83,17 @@ export function Campo(props: {
   );
 }
 
+export function TravaPlano(props: { titulo: string; texto: string }) {
+  return (
+    <article class="card">
+      <p class="pill">No plano pago</p>
+      <p style="margin:10px 0 0;font-weight:700">{props.titulo}</p>
+      <p class="lede">{props.texto}</p>
+      <p class="lede">Proposta em estudo. Ainda sem cobrança. O registro fica em Plano.</p>
+    </article>
+  );
+}
+
 export function DiaStepper(props: { iso: string; onChange: (iso: string) => void }) {
   const hoje = hojeOficina();
   return (

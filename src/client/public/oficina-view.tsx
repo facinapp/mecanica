@@ -11,10 +11,10 @@ export function OficinaView(props: { oficina: OficinaPublica; agendarHref: strin
     <div class="shell">
       <header class="top">
         <div class="brand-row">
-          <Marca />
+          {o.mostrar_marca !== false && <Marca />}
           <div>
-            <p class="brand">facin.app</p>
-            <p class="shop">{o.nome}</p>
+            {o.mostrar_marca !== false && <p class="brand">facin.app</p>}
+            <p class={o.mostrar_marca === false ? "brand" : "shop"} style={o.mostrar_marca === false ? "color:#181715" : ""}>{o.nome}</p>
           </div>
         </div>
       </header>
@@ -75,6 +75,7 @@ export function OficinaView(props: { oficina: OficinaPublica; agendarHref: strin
         )}
       </div>
       <footer class="rodape">
+        {o.mostrar_marca !== false && o.marca_linha && <p style="margin:0 0 8px;font-weight:650;color:#12663D">{o.marca_linha}</p>}
         <a href="/painel">Área da oficina</a>
         {" · "}
         <a href={o.slug ? `/privacidade?slug=${encodeURIComponent(o.slug)}` : "/privacidade"}>Privacidade</a>

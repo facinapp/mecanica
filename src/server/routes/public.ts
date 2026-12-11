@@ -27,6 +27,7 @@ import { agora, hojeOficina, proximosDiasAbertos } from "../../shared/calendario
 import { getSettings, resumoHorario, type Settings } from "../lib/settings.ts";
 import { buildHorarios } from "../lib/availability.ts";
 import { createOrder } from "../lib/create-order.ts";
+import { lerPlano } from "../lib/plano.ts";
 
 type Env = {
   Bindings: {
@@ -94,6 +95,7 @@ async function fichaOficina(tenant: string, env?: Record<string, unknown>) {
     [tenant],
   );
   const whatsapp = digitsOnly(settings.whatsapp || settings.telefone);
+  const plano = await lerPlano(tenant);
   return {
     encontrada: true,
     tenant,
@@ -108,6 +110,8 @@ async function fichaOficina(tenant: string, env?: Record<string, unknown>) {
     dias: proximosDiasAbertos(settings.horarios, 12),
     servicos,
     mecanicos,
+    mostrar_marca: plano.mostrar_marca,
+    marca_linha: plano.marca_linha,
     settings,
   };
 }
@@ -237,7 +241,7 @@ export function registerPublicRoutes(app: Hono<Env>): void {
       notes: typeof body.notes === "string" ? body.notes : undefined,
     });
     if (!result.ok) {
-      return c.json({ error: result.error, conflicts: result.conflicts ?? [] }, result.status as 400 | 409);
+      return c.json({ error: result.error, conflicts: result.conflicts ?? [] }, result.status);
     }
     const order = result.order as Record<string, unknown>;
     const services = await query<{ name: string }>(
