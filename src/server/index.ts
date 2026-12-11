@@ -4,6 +4,7 @@ import { ensureSeeded } from "./seed.ts";
 import { ensureSchema } from "./migrate.ts";
 import { resolveTenantId } from "./lib/tenancy.ts";
 import { requireOwner } from "./lib/auth.ts";
+import { verifyAccessRequest } from "./lib/access.ts";
 import { registerPublicRoutes } from "./routes/public.ts";
 import { registerOwnerRoutes } from "./routes/owner.ts";
 import { registerPrivacidadeRoute } from "./routes/privacidade.ts";
@@ -39,7 +40,11 @@ export function createApp(): Hono<Env> {
     } else {
       bindDatabase(d1Database(c.env.DB));
     }
-    await ensureSchema();
+    try {
+      await ensureSchema();
+    } catch (err) {
+      console.error("ensureSchema:", String((err as Error)?.message ?? err));
+    }
     await ensureSeeded();
     c.set("tenantId", resolveTenantId(c as never));
     await next();
@@ -58,6 +63,11 @@ export function createApp(): Hono<Env> {
     "/api/auth/status",
   ]);
   app.use("/api/*", async (c, next) => {
+    // O Access protege /painel*. Sem o JWT, não é erro: a API segue
+    // para a conta da oficina. Com JWT, a assinatura ainda é conferida.
+    try {
+      await verifyAccessRequest(c as never);
+    } catch { /* token ausente ou inválido não derruba a request */ }
     const path: string = c.req.path || "";
     if (path.startsWith("/api/public/") || abertos.has(path)) {
       await next();
