@@ -73,6 +73,10 @@ export async function verifyAccessJwt(
 
 let jwksCache: { teamDomain: string; at: number; jwks: { keys: JsonWebKey[] } } | null = null;
 
+export function resetAccessCacheForTests(): void {
+  jwksCache = null;
+}
+
 /** Busca o JWKS do time do Access (cache de 10 min por isolate). */
 export async function fetchAccessJwks(teamDomain: string): Promise<{ keys: JsonWebKey[] } | null> {
   const now = Date.now();
@@ -90,22 +94,38 @@ export async function fetchAccessJwks(teamDomain: string): Promise<{ keys: JsonW
   }
 }
 
+function tokenDoAccess(c: { req?: { header?: (name: string) => string | undefined } }): string {
+  const headerToken = c.req?.header?.("cf-access-jwt-assertion") ?? "";
+  if (headerToken) return headerToken;
+  const cookie = c.req?.header?.("cookie") ?? "";
+  const fromCookie = /(?:^|;\s*)CF_Authorization=([^;]+)/.exec(cookie)?.[1] ?? "";
+  if (!fromCookie) return "";
+  try {
+    return decodeURIComponent(fromCookie);
+  } catch {
+    return "";
+  }
+}
+
 /**
- * Valida o header do Access de um pedido. Sem CF_ACCESS_TEAM_DOMAIN /
- * CF_ACCESS_AUD configurados, devolve null (Access desligado).
+ * Valida o JWT do Access quando ele vem no pedido.
+ * Sem header, sem cookie ou com token inválido, devolve null.
+ * Isso não é erro: as APIs seguem para a conta da oficina.
+ * Com JWT presente, a assinatura continua sendo conferida.
  */
 export async function verifyAccessRequest(
   c: { env?: Record<string, unknown>; req?: { header?: (name: string) => string | undefined } },
 ): Promise<AccessClaims | null> {
-  const teamDomain = c.env?.CF_ACCESS_TEAM_DOMAIN;
-  const aud = c.env?.CF_ACCESS_AUD;
-  if (typeof teamDomain !== "string" || !teamDomain || typeof aud !== "string" || !aud) return null;
-  const headerToken = c.req?.header?.("cf-access-jwt-assertion") ?? "";
-  const cookie = c.req?.header?.("cookie") ?? "";
-  const fromCookie = /(?:^|;\s*)CF_Authorization=([^;]+)/.exec(cookie)?.[1] ?? "";
-  const token = headerToken || (fromCookie ? decodeURIComponent(fromCookie) : "");
-  if (!token) return null;
-  const jwks = await fetchAccessJwks(teamDomain);
-  if (!jwks) return null;
-  return verifyAccessJwt(token, jwks, teamDomain, aud);
+  try {
+    const teamDomain = c.env?.CF_ACCESS_TEAM_DOMAIN;
+    const aud = c.env?.CF_ACCESS_AUD;
+    if (typeof teamDomain !== "string" || !teamDomain || typeof aud !== "string" || !aud) return null;
+    const token = tokenDoAccess(c);
+    if (!token) return null;
+    const jwks = await fetchAccessJwks(teamDomain);
+    if (!jwks) return null;
+    return verifyAccessJwt(token, jwks, teamDomain, aud);
+  } catch {
+    return null;
+  }
 }

@@ -88,19 +88,28 @@ const ALTERS = [
 
 let schemaReady = false;
 
+function jaAplicado(err: unknown): boolean {
+  const msg = String((err as Error)?.message ?? err);
+  return /already exists|duplicate column|já existe/i.test(msg);
+}
+
+/**
+ * Nunca lança. Num D1 que já recebeu a migração, CREATE/ALTER pode
+ * responder "already exists" e isso não pode virar 500 na API.
+ */
 export async function ensureSchema(): Promise<void> {
   if (schemaReady) return;
-  for (const sql of CREATES) {
-    await db().exec(sql);
-  }
-  for (const sql of ALTERS) {
+  let pronto = true;
+  for (const sql of [...CREATES, ...ALTERS]) {
     try {
       await db().exec(sql);
-    } catch {
-      // Coluna já existe no D1 que nasceu com o schema novo.
+    } catch (err) {
+      if (jaAplicado(err)) continue;
+      console.error("ensureSchema:", String((err as Error)?.message ?? err));
+      pronto = false;
     }
   }
-  schemaReady = true;
+  if (pronto) schemaReady = true;
 }
 
 /** Só para testes que trocam o banco no mesmo processo. */
