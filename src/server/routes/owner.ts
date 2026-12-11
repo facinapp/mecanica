@@ -229,7 +229,7 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
       horario: String(body.horario ?? ""),
       notes: typeof body.notes === "string" ? body.notes : undefined,
     });
-    if (!result.ok) return c.json({ error: result.error, conflicts: result.conflicts ?? [] }, result.status as 400 | 409);
+    if (!result.ok) return c.json({ error: result.error, conflicts: result.conflicts ?? [] }, result.status);
     return c.json({ order: result.order }, 201);
   });
 

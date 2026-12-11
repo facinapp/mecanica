@@ -8,6 +8,7 @@ import { registerPublicRoutes } from "./routes/public.ts";
 import { registerOwnerRoutes } from "./routes/owner.ts";
 import { registerPrivacidadeRoute } from "./routes/privacidade.ts";
 import { authRoutes } from "./routes/auth.ts";
+import { registerPlanoRoutes } from "./routes/plano.ts";
 
 export type Env = {
   Bindings: {
@@ -72,6 +73,7 @@ export function createApp(): Hono<Env> {
   registerPrivacidadeRoute(app as never);
   registerPublicRoutes(app as never);
   registerOwnerRoutes(app as never);
+  registerPlanoRoutes(app as never);
   app.route("/", authRoutes);
 
   return app;

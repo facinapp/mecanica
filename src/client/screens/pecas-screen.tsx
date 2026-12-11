@@ -1,13 +1,16 @@
 import { useEffect, useState } from "preact/hooks";
-import { api, type Part } from "../api.ts";
+import { api, ErroApi, type Part } from "../api.ts";
 import { formatBRL } from "../../shared/format.ts";
-import { Erro, Esqueleto, Titulo, Vazio } from "../ui.tsx";
+import { Erro, Esqueleto, Titulo, TravaPlano, Vazio } from "../ui.tsx";
 
 export function PecasScreen() {
   const [lista, setLista] = useState<Part[]>([]);
   const [nome, setNome] = useState("");
   const [preco, setPreco] = useState("");
   const [estoque, setEstoque] = useState("1");
+  const [giro, setGiro] = useState<{ name: string; giro: number; stock: number; sugerido?: number }[] | null>(null);
+  const [compra, setCompra] = useState<{ name: string; sugerido: number }[]>([]);
+  const [travaGiro, setTravaGiro] = useState(false);
   const [erro, setErro] = useState("");
   const [carregando, setCarregando] = useState(true);
 
@@ -18,6 +21,9 @@ export function PecasScreen() {
       .then((d) => setLista(d.parts))
       .catch((e) => setErro(e instanceof Error ? e.message : "Não consegui carregar as peças."))
       .finally(() => setCarregando(false));
+    api<{ giro: { name: string; giro: number; stock: number }[]; compra: { name: string; sugerido: number }[] }>("GET", "/api/owner/estoque-periodo")
+      .then((d) => { setGiro(d.giro); setCompra(d.compra); setTravaGiro(false); })
+      .catch((e) => { if (e instanceof ErroApi && e.status === 403) setTravaGiro(true); });
   }
 
   useEffect(() => { carregar(); }, []);
@@ -71,6 +77,19 @@ export function PecasScreen() {
           );
         })}
       </div>
+      <h2 class="titulo" style="font-size:1.2rem">Giro do mês</h2>
+      {travaGiro && <TravaPlano titulo="Peças do período" texto="Quanto saiu em cada ordem e a lista do que comprar. O estoque do dia continua aqui no grátis." />}
+      {!travaGiro && giro && giro.length === 0 && <p class="lede">Nenhuma peça lançada em ordem neste mês.</p>}
+      {!travaGiro && compra.length > 0 && (
+        <div class="stack">
+          {compra.map((p) => (
+            <article key={p.name} class="card">
+              <p style="margin:0;font-weight:700">{p.name}</p>
+              <p class="lede" style="margin:4px 0 0">Sugestão de compra: {p.sugerido}</p>
+            </article>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
