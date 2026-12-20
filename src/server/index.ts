@@ -10,6 +10,8 @@ import { registerOwnerRoutes } from "./routes/owner.ts";
 import { registerPrivacidadeRoute } from "./routes/privacidade.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { registerPlanoRoutes } from "./routes/plano.ts";
+import { configurarThelinkpays } from "./lib/thelinkpays.ts";
+import { thelinkpaysRoutes } from "./routes/thelinkpays.ts";
 
 export type Env = {
   Bindings: {
@@ -45,6 +47,7 @@ export function createApp(): Hono<Env> {
     } catch (err) {
       console.error("ensureSchema:", String((err as Error)?.message ?? err));
     }
+    configurarThelinkpays(c.env as never);
     await ensureSeeded();
     c.set("tenantId", resolveTenantId(c as never));
     await next();
@@ -83,6 +86,7 @@ export function createApp(): Hono<Env> {
   registerPrivacidadeRoute(app as never);
   registerPublicRoutes(app as never);
   registerOwnerRoutes(app as never);
+  app.route("/", thelinkpaysRoutes as never);
   registerPlanoRoutes(app as never);
   app.route("/", authRoutes);
 
