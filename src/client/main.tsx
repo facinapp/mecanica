@@ -5,6 +5,9 @@ import { Landing } from "./public/landing";
 import { Vitrine } from "./public/vitrine";
 import { NaoEncontrada } from "./public/nao-encontrada";
 import "./styles.css";
+import { voltarDoThelinkpays } from "./components/assinar-thelinkpays";
+
+void voltarDoThelinkpays();
 
 const path = window.location.pathname.replace(/\/+$/, "") || "/";
 

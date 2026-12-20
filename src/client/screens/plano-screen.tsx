@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { api, ErroApi, type PlanoVista } from "../api.ts";
 import { Erro, Esqueleto, Titulo } from "../ui.tsx";
 import { FaixaPlano } from "../components/faixa-plano.tsx";
+import { AssinarThelinkpays, useThelinkpays } from "../components/assinar-thelinkpays.tsx";
 
 const ACOES: { id: string; rotulo: string; confirma: string }[] = [
   { id: "pago", rotulo: "Registrar plano pago", confirma: "Anotar o plano pago? Não há cobrança." },
@@ -13,6 +14,7 @@ const ACOES: { id: string; rotulo: string; confirma: string }[] = [
 ];
 
 export function PlanoScreen() {
+  const tlp = useThelinkpays();
   const [plano, setPlano] = useState<PlanoVista | null>(null);
   const [confirma, setConfirma] = useState("");
   const [erro, setErro] = useState("");
@@ -78,6 +80,8 @@ export function PlanoScreen() {
         <p class="lede">{plano.usuarios_usados} de {plano.usuarios_limite} em uso{plano.usuarios_extras ? `, com ${plano.usuarios_extras} extra anotado` : ""}.</p>
       </div>
 
+<AssinarThelinkpays estado={tlp} />
+      {!tlp?.ligado && (<>
       <h2 class="titulo" style="font-size:1.25rem;margin-top:22px">Proposta em estudo</h2>
       <div class="stack">
         {(plano.proposta ?? []).map((item) => (
@@ -110,7 +114,7 @@ export function PlanoScreen() {
           </div>
         ))}
       </div>
-
+      </>)}
       <form onSubmit={acesso} class="card" style="margin-top:16px">
         <p style="margin:0;font-weight:700">Novo acesso</p>
         <p class="lede">Quem entra vê a mesma oficina. O limite segue o plano registrado.</p>
