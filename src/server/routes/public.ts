@@ -20,7 +20,7 @@ import { Hono } from "hono";
 import { get, query } from "../db.ts";
 import { type Busy } from "../scheduling.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { buildPixPayload } from "../lib/pix.ts";
+import { buildPixPayload } from "../core/pix.ts";
 import { buildWhatsAppLink, confirmMessage } from "../lib/whatsapp.ts";
 import { digitsOnly } from "../../shared/format.ts";
 import { agora, hojeOficina, proximosDiasAbertos } from "../../shared/calendario.ts";

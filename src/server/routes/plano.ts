@@ -5,7 +5,7 @@
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { hashSecret } from "../lib/owner-crypto.ts";
+import { hashPin } from "../core/cripto.ts";
 import { hojeOficina, mesOficina } from "../../shared/calendario.ts";
 import { confirmacaoDonoMessage, lembreteDonoMessage, primeiroNome, waMeLink } from "../../shared/mensagens.ts";
 import { PLANO_MECANICA, propostasDoPlano } from "../lib/plano-config.ts";
@@ -240,7 +240,7 @@ export function registerPlanoRoutes(app: Hono): void {
     if (dupe) return c.json({ error: "Este e-mail já tem conta." }, 409);
     await run(
       "INSERT INTO tenant_contas (tenant_id, email, nome, senha_hash) VALUES (?, ?, ?, ?)",
-      [tenant, email, nome, await hashSecret(senha)],
+      [tenant, email, nome, await hashPin(senha)],
     );
     return c.json({ ok: true }, 201);
   });

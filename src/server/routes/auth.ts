@@ -7,7 +7,7 @@
 import { Hono } from "hono";
 import { get, run } from "../db.ts";
 import { tenantId, slugifyTenant, isValidTenantSlug } from "../lib/tenancy.ts";
-import { hashSecret, verifySecret, isValidPin, hashPin, verifyPin } from "../lib/owner-crypto.ts";
+import { hashPin as hashSecret, verifyPin as verifySecret, isValidPin, hashPin, verifyPin } from "../core/cripto.ts";
 import { ensureOwnerAuthRow, issueOwnerToken, ownerHasPin, accessConfigured } from "../lib/auth.ts";
 import { verifyAccessRequest } from "../lib/access.ts";
 import { seedTenant } from "../seed.ts";

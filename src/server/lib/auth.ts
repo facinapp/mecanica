@@ -6,11 +6,10 @@
 import { get, run } from "../db.ts";
 import {
   generateJwtSecret,
-  parseOwnerTokenPayload,
   signOwnerToken,
   verifyOwnerToken,
   isValidPin,
-} from "./owner-crypto.ts";
+} from "../core/cripto.ts";
 
 export interface OwnerClaims {
   tenant: string;
@@ -69,6 +68,18 @@ function explicitRequestTenant(c: {
   return null;
 }
 
+/** Só lê o claim `tenant` para achar o segredo; a assinatura é conferida depois. */
+function tenantDoToken(token: string): { tenant?: string } | null {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    return JSON.parse(atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4))) as { tenant?: string };
+  } catch {
+    return null;
+  }
+}
+
 type Ctx = {
   env?: Record<string, unknown>;
   req?: { header?: (name: string) => string | undefined; query?: (name: string) => string | undefined | null };
@@ -83,7 +94,7 @@ export async function requireOwner(c: Ctx): Promise<OwnerClaims | null> {
   const auth = c.req?.header?.("authorization") ?? "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
   if (!token) return null;
-  const payload = parseOwnerTokenPayload(token);
+  const payload = tenantDoToken(token);
   if (!payload?.tenant || !TENANT_RE.test(payload.tenant)) return null;
   const explicit = explicitRequestTenant(c);
   if (explicit && explicit !== payload.tenant) return null;

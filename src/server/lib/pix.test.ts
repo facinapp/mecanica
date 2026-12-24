@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildPixPayload, validatePixPayload, crc16ccitt } from "./pix.ts";
+import { buildPixPayload, validatePixPayload, crc16ccitt } from "../core/pix.ts";
 
 test("Pix: CRC16-CCITT conhecido", () => {
   // Valor de referência do BR Code (payload sem CRC termina em "6304").
