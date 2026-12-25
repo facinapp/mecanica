@@ -103,13 +103,25 @@ O que o servidor garante (testes em `src/server/seguranca.test.ts`):
   `jwt_secret` dela). Sem token, 401, mesmo numa instalação sem PIN.
   Cloudflare Access, modo aberto e PIN por variável de ambiente não existem.
 - `/api/auth/ativar` só cria a primeira conta do piloto `default` numa
-  instalação nova (sem nenhuma conta nem segredo de dono no banco). Oficina
-  nova nasce em `/api/auth/cadastro`. Um slug com resto de conta ou segredo
-  de outro dono não pode ser cadastrado.
-- Limite de tentativas no D1 (`tentativas_login`): PIN por oficina e por IP,
-  senha por e-mail e por IP, `/api/auth/recuperar` por e-mail, pela oficina
-  do e-mail (mesmo contador do PIN) e por IP, cadastro e ativação por IP.
-  Bloqueado, 429.
+  instalação nova (sem nenhuma conta nem segredo de dono no banco) e só com
+  o header `x-facin-suporte` igual a `FACIN_SUPORTE_TOKEN`. Oficina nova
+  nasce em `/api/auth/cadastro`.
+- Endereço (slug) em uso se qualquer tabela com `tenant_id` tiver linha
+  dele (oficina antiga sem linha em `tenants` também): cadastro e troca de
+  endereço dão 409 e nada é apagado.
+- Limite de tentativas no D1 (`tentativas_login`), contado antes de conferir
+  numa instrução só (rajada em paralelo não passa) e com bloqueio que dobra
+  a cada vez, até 24 h: PIN por oficina e por IP, senha por e-mail e por IP,
+  `/api/auth/recuperar` por e-mail, pela oficina do e-mail (mesmo contador
+  do PIN) e por IP, cadastro e ativação por IP, senha atual em `/senha` e na
+  troca de PIN. Bloqueado, 429.
+- Trocar ou recuperar a senha, trocar o PIN e remover um acesso renovam o
+  segredo da oficina: todo token antigo para de valer.
+- Criar ou trocar o PIN pede a senha atual; PIN novo tem de 6 a 8 números.
+- Agenda pública: 10 agendamentos por hora por IP em cada oficina; a OS de
+  lá só conta no grátis quando o dono a põe em andamento; `?tenant=` de
+  oficina que não existe responde 404.
+- CSV de relatórios: célula que começa com `= + - @` vira texto.
 - `/api/auth/recuperar` confere o PIN da oficina dona do e-mail e troca só a
   senha desse e-mail.
 - Senha e PIN em PBKDF2 (`src/server/core/cripto.ts`); hash antigo é refeito
