@@ -6,9 +6,9 @@ cadastro; a ordem de serviço (OS) nasce do agendamento, com placa, mecânico,
 serviços, peças e caixa do dia.
 
 > A página é da oficina. A marca é **facin.app**.
-> O painel exige conta (e-mail e senha) e um PIN de 4 a 6 números.
-> O Cloudflare Access protege as páginas `/painel*`. As APIs do dono
-> exigem o token da conta.
+> O painel exige conta (e-mail e senha) e um PIN de 4 a 8 números.
+> As APIs do dono exigem o token da conta, assinado com o segredo da
+> oficina. Não há modo aberto nem Cloudflare Access.
 
 ## Stack
 
@@ -26,11 +26,13 @@ src/server/
   seed.ts             Dados de EXEMPLO em PT-BR (piloto, nada real)
   db.ts               Adaptador mínimo (D1 no Worker, SQLite nos testes)
   scheduling.ts       Anti-conflito de agenda (intervalos semi-abertos)
+  core/               Núcleo comum dos apps facin (PBKDF2 + JWT, limite de
+                      tentativas, Pix, SDK do thelinkpays). Não editar aqui.
+  migrations/         SQL para bancos existentes (005-seguranca.sql)
   lib/
-    pix.ts            BR Code + CRC16 (sem chave, nenhum código é gerado)
     whatsapp.ts       Links wa.me (só link, sem API paga, sem bot, sem cron)
     tenancy.ts        tenant_id em todas as queries
-    identifiers.ts    OS-1, OS-2… (contador por tenant)
+    identifiers.ts    OS-1, OS-2… (contador atômico único do banco)
     settings.ts       Expediente padrão: seg–sáb 08:00–18:00, domingo fechado
     orders.ts         Status da OS, baixa de estoque, caixa do dia (puras)
     create-order.ts   Criação de OS (pública e do dono, mesma regra)
@@ -79,15 +81,51 @@ Staging: https://facin-mecanica.facin.workers.dev
 | --- | --- | --- |
 | `FACIN_TENANT_ID` | `default` | — |
 | `FACIN_SHOP_NAME` | `Oficina Piloto` | nome real da oficina |
-| `FACIN_PIX_CHAVE` | ausente | chave Pix da oficina |
-| `FACIN_PIX_NOME` | ausente | nome do recebedor Pix |
-| `FACIN_PIX_CIDADE` | ausente | cidade do recebedor Pix |
-| `FACIN_WHATSAPP` | ausente | WhatsApp da oficina (só link wa.me) |
-| `FACIN_OWNER_PIN` | ausente | o PIN fica no banco, por oficina |
-| `FACIN_JWT_SECRET` | ausente | cada oficina tem `jwt_secret` em `owner_auth` |
+| `FACIN_PIX_CHAVE` | ausente | chave Pix do piloto `default` |
+| `FACIN_PIX_NOME` | ausente | nome do recebedor Pix do piloto |
+| `FACIN_PIX_CIDADE` | ausente | cidade do recebedor Pix do piloto |
+| `FACIN_WHATSAPP` | ausente | WhatsApp do piloto (só link wa.me) |
 
-Sem `FACIN_PIX_CHAVE`, nenhum código Pix é gerado; sem `FACIN_WHATSAPP`,
-nenhum link de WhatsApp aparece. Nada é inventado como real.
+As variáveis de Pix, WhatsApp e nome valem só para o tenant piloto
+`default`. Cada oficina cadastra o próprio Pix (chave, nome, cidade) e
+WhatsApp em Ajustes; sem isso, nenhum código Pix nem link de WhatsApp
+aparece. Nada é inventado como real. Não existe PIN global: cada oficina
+tem PIN e `jwt_secret` próprios em `owner_auth`.
+
+Segredo opcional `FACIN_SUPORTE_TOKEN` (Settings › Variables and secrets,
+tipo Secret): liga `POST /api/suporte/plano`, com o header `x-facin-suporte`.
+
+## Segurança
+
+O que o servidor garante (testes em `src/server/seguranca.test.ts`):
+
+- Rotas do dono só com o token da própria oficina (assinado com o
+  `jwt_secret` dela). Sem token, 401, mesmo numa instalação sem PIN.
+  Cloudflare Access, modo aberto e PIN por variável de ambiente não existem.
+- `/api/auth/ativar` só cria a primeira conta do piloto `default` numa
+  instalação nova (sem nenhuma conta nem segredo de dono no banco). Oficina
+  nova nasce em `/api/auth/cadastro`. Um slug com resto de conta ou segredo
+  de outro dono não pode ser cadastrado.
+- Limite de tentativas no D1 (`tentativas_login`): PIN por oficina e por IP,
+  senha por e-mail e por IP, `/api/auth/recuperar` por e-mail, pela oficina
+  do e-mail (mesmo contador do PIN) e por IP, cadastro e ativação por IP.
+  Bloqueado, 429.
+- `/api/auth/recuperar` confere o PIN da oficina dona do e-mail e troca só a
+  senha desse e-mail.
+- Senha e PIN em PBKDF2 (`src/server/core/cripto.ts`); hash antigo é refeito
+  no próximo login certo.
+- Plano pago só pelo thelinkpays ou pelo suporte. O dono só volta ao grátis.
+- Ids do body (`mechanic_id`, `client_id`, serviços, peças) conferidos na
+  oficina; todo JOIN filtra `tenant_id`.
+- A agenda pública não mostra nome de outro cliente em conflito de horário.
+- Número `OS-N` por contador atômico único do banco.
+- Endereço público (`slug`) trocado uma vez, só antes do plano pago.
+
+Migração a aplicar em bancos existentes, antes do merge:
+`src/server/migrations/005-seguranca.sql`.
+
+O núcleo comum (`src/server/core/`) é igual nos 20 apps facin; não edite
+aqui (ver `src/server/core/README.md`).
 
 ## Origem
 
@@ -111,5 +149,5 @@ confere o plano e libera o pago.
 - `THELINKPAYS_SECRET` (chave `tlp_sk_…`) é segredo do Worker: no painel da
   Cloudflare, em Settings › Variables and secrets, tipo Secret. A chave sai do
   Studio do thelinkpays, em Apps, e aparece uma vez só.
-- Sem a chave, o app segue como antes (ativação manual pelo suporte).
+- Sem a chave, o plano pago é ativado pelo suporte (`/api/suporte/plano`).
 - Publicação: cada merge no branch principal publica pelo Workers Builds.
