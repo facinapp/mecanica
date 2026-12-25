@@ -5,6 +5,9 @@
  * Sem PIN, não há como trocar a senha sem estar dentro da conta.
  *
  * Segurança (core/limite.ts e core/cripto.ts):
+ *  - todo limite usa `tentar`, que conta a tentativa ANTES de conferir numa
+ *    instrução só: rajada em paralelo não passa, e cada bloqueio seguido
+ *    dobra (até 24 h), então o PIN não cai por força bruta lenta;
  *  - login por senha: limite por e-mail (`senha:<email>`) e por IP;
  *  - login por PIN: limite por oficina (`pin:<tenant>`) e por IP;
  *  - /recuperar: limite por e-mail, pela oficina do e-mail (o mesmo
@@ -12,18 +15,28 @@
  *    e por IP;
  *  - cadastro e ativação: limite de cadastros por IP (`comecar:<ip>`);
  *  - senha e PIN em PBKDF2; hash antigo é refeito no login certo;
+ *  - trocar ou recuperar a senha e criar ou trocar o PIN renovam o segredo
+ *    do tenant (`renovarSegredo`): token antigo, até um roubado, deixa de
+ *    valer. Criar ou trocar o PIN exige a senha atual, então um token
+ *    roubado não planta um PIN para trocar a senha do dono depois;
+ *  - PIN novo tem de 6 a 8 números (PIN antigo de 4 ainda entra);
  *  - /ativar só cria a primeira conta da oficina piloto numa instalação
- *    nova (lib/auth.ts `podeAtivarPrimeiraConta`).
+ *    nova (lib/auth.ts `podeAtivarPrimeiraConta`) e só com o segredo do
+ *    suporte (`x-facin-suporte`): sem ele, o primeiro visitante viraria
+ *    dono do piloto;
+ *  - endereço (slug) em uso é recusado com 409 se QUALQUER tabela tiver
+ *    linha dele (`slugOcupado`); nunca se apaga nada de outro tenant.
  */
 import { Hono } from "hono";
-import { get, run } from "../db.ts";
+import { get, query, run } from "../db.ts";
 import { tenantId, slugifyTenant, isValidTenantSlug } from "../lib/tenancy.ts";
 import { isValidPin, hashPin, verifyPin, hashLegado, generateJwtSecret } from "../core/cripto.ts";
 import {
-  LIMITE_CONTA, LIMITE_IP, LIMITE_CADASTRO, ipDoPedido, segundosBloqueado,
-  registrarTentativa, limparTentativas, mensagemBloqueio,
+  LIMITE_CONTA, LIMITE_IP, LIMITE_CADASTRO, ipDoPedido, tentar,
+  limparTentativas, mensagemBloqueio,
 } from "../core/limite.ts";
-import { issueOwnerToken, ownerHasPin, podeAtivarPrimeiraConta } from "../lib/auth.ts";
+import { issueOwnerToken, ownerHasPin, podeAtivarPrimeiraConta, renovarSegredo } from "../lib/auth.ts";
+import { pedidoDoSuporte } from "../lib/suporte.ts";
 import { lerPlano } from "../lib/plano.ts";
 import { seedTenant } from "../seed.ts";
 import { defaultSettings, saveSettings } from "../lib/settings.ts";
@@ -39,15 +52,43 @@ export function slugPermitido(slug: string): boolean {
 }
 
 /**
- * Endereço já usado por alguma oficina, ou com resto de conta/segredo de
- * dono (de antes desta correção). Um tenant novo nunca herda a conta ou o
- * segredo de outro.
+ * Toda tabela que guarda dado de uma oficina pelo `tenant_id`. Um endereço
+ * com linha em qualquer uma delas está em uso: pode ser uma oficina antiga
+ * sem linha em `tenants` (de antes do cadastro). Um tenant novo nunca herda
+ * a conta, o segredo ou os dados de outro, e nada dela é apagado.
  */
-async function slugOcupado(slug: string): Promise<boolean> {
+const TABELAS_DO_TENANT = [
+  "owner_auth", "tenant_contas", "configuracoes", "caixa_fechamentos",
+  "clients", "vehicles", "mechanics", "services", "parts",
+  "orders", "order_services", "order_parts",
+];
+
+/**
+ * Linhas que as rotas públicas antigas criavam sozinhas para qualquer
+ * `?tenant=` (plano grátis sem nada, uso do mês). Só elas podem ser apagadas
+ * num endereço livre, e só quando nenhuma outra tabela tem linha dele.
+ */
+const TABELAS_PREGUICOSAS = ["tenant_plano", "uso_mensal", "uso_os"];
+
+export async function slugOcupado(slug: string): Promise<boolean> {
   if (await get("SELECT slug FROM tenants WHERE slug = ? OR tenant_id = ?", [slug, slug])) return true;
-  if (await get("SELECT tenant_id FROM owner_auth WHERE tenant_id = ?", [slug])) return true;
-  if (await get("SELECT id FROM tenant_contas WHERE tenant_id = ?", [slug])) return true;
+  for (const tabela of TABELAS_DO_TENANT) {
+    if (await get(`SELECT 1 AS x FROM ${tabela} WHERE tenant_id = ? LIMIT 1`, [slug])) return true;
+  }
+  // Plano que não é o grátis vazio (pago, ou registrado pelo suporte ou
+  // pelo thelinkpays) também é de alguém.
+  if (await get(
+    "SELECT 1 AS x FROM tenant_plano WHERE tenant_id = ? AND (plano != 'gratis' OR origem != 'manual' OR ciclo != '' OR usuarios_extras != 0) LIMIT 1",
+    [slug],
+  )) return true;
   return false;
+}
+
+/** Apaga só as linhas preguiçosas de um endereço que `slugOcupado` deu como livre. */
+async function limparRestoPreguicoso(slug: string): Promise<void> {
+  for (const tabela of TABELAS_PREGUICOSAS) {
+    await run(`DELETE FROM ${tabela} WHERE tenant_id = ?`, [slug]);
+  }
 }
 
 async function slugLivre(base: string): Promise<string> {
@@ -77,13 +118,12 @@ authRoutes.get("/api/auth/status", async (c) => {
     nome: oficina?.nome || "Oficina",
     slug: oficina?.slug || "",
     tem_conta: !!conta,
-    tem_pin: await ownerHasPin(tenant),
+    // Sem `tem_pin`: dizer quem tem PIN só ajuda quem quer adivinhá-lo.
   });
 });
 
 authRoutes.post("/api/auth/cadastro", async (c) => {
-  const chaveIp = `comecar:${ipDoPedido(c)}`;
-  const espera = await segundosBloqueado([chaveIp]);
+  const espera = await tentar([[`comecar:${ipDoPedido(c)}`, LIMITE_CADASTRO]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const body = await c.req.json().catch(() => null) as {
     email?: string; senha?: string; nome?: string; slug?: string;
@@ -106,6 +146,7 @@ authRoutes.post("/api/auth/cadastro", async (c) => {
     slug = await slugLivre(slugPermitido(base) ? base : "oficina");
   }
 
+  await limparRestoPreguicoso(slug);
   try {
     await run("INSERT INTO tenants (tenant_id, nome, slug) VALUES (?, ?, ?)", [slug, nome, slug]);
     await run(
@@ -119,7 +160,6 @@ authRoutes.post("/api/auth/cadastro", async (c) => {
     "INSERT INTO tenant_contas (tenant_id, email, nome, senha_hash) VALUES (?, ?, ?, ?)",
     [slug, email, nome, await hashPin(senha)],
   );
-  await registrarTentativa(chaveIp, LIMITE_CADASTRO);
   await seedTenant(slug, false);
   const settings = defaultSettings();
   settings.nome = nome;
@@ -137,11 +177,13 @@ authRoutes.post("/api/auth/cadastro", async (c) => {
  * que outra pessoa cadastraria depois, e herdaria o acesso dela.
  */
 authRoutes.post("/api/auth/ativar", async (c) => {
-  const chaveIp = `comecar:${ipDoPedido(c)}`;
-  const espera = await segundosBloqueado([chaveIp]);
+  const espera = await tentar([[`comecar:${ipDoPedido(c)}`, LIMITE_CADASTRO]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const tenant = tenantId(c);
-  if (!(await podeAtivarPrimeiraConta(tenant))) {
+  // Só o suporte ativa o piloto (header `x-facin-suporte`). Sem isso, num
+  // banco sem nenhuma conta, o primeiro visitante viraria dono do `default`,
+  // o único tenant que herda o Pix e o WhatsApp do Worker.
+  if (!pedidoDoSuporte(c) || !(await podeAtivarPrimeiraConta(tenant))) {
     return c.json({ error: "Oficina não encontrada. Para criar a sua, use Cadastrar oficina." }, 404);
   }
   const body = await c.req.json().catch(() => null) as { email?: string; senha?: string; nome?: string } | null;
@@ -165,7 +207,6 @@ authRoutes.post("/api/auth/ativar", async (c) => {
     "INSERT INTO tenant_contas (tenant_id, email, nome, senha_hash) VALUES (?, ?, ?, ?)",
     [tenant, email, nome, await hashPin(senha)],
   );
-  await registrarTentativa(chaveIp, LIMITE_CADASTRO);
   const oficina = await get<{ slug: string }>("SELECT slug FROM tenants WHERE tenant_id = ?", [tenant]);
   await saveSettings(tenant, { nome, email_controlador: email });
   const token = await issueOwnerToken(tenant);
@@ -177,19 +218,17 @@ authRoutes.post("/api/auth/login", async (c) => {
   const email = String(body?.email ?? "").trim().toLowerCase();
   const senha = String(body?.senha ?? "");
   if (!EMAIL_RE.test(email) || !senha) return c.json({ error: "E-mail ou senha inválidos." }, 400);
-  const chaves = [`senha:${email}`, `ip:${ipDoPedido(c)}`];
-  const espera = await segundosBloqueado(chaves);
+  const chaveConta = `senha:${email}`;
+  const espera = await tentar([[chaveConta, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const conta = await get<{ tenant_id: string; senha_hash: string; nome: string }>(
     "SELECT tenant_id, senha_hash, nome FROM tenant_contas WHERE email = ?",
     [email],
   );
   if (!conta?.senha_hash || !(await verifyPin(senha, conta.senha_hash))) {
-    await registrarTentativa(chaves[0], LIMITE_CONTA);
-    await registrarTentativa(chaves[1], LIMITE_IP);
     return c.json({ error: "E-mail ou senha incorretos." }, 401);
   }
-  await limparTentativas(chaves[0]);
+  await limparTentativas(chaveConta);
   if (hashLegado(conta.senha_hash)) {
     await run("UPDATE tenant_contas SET senha_hash = ? WHERE email = ?", [await hashPin(senha), email]);
   }
@@ -218,24 +257,21 @@ authRoutes.post("/api/auth/pin", async (c) => {
   if (email) {
     const conta = await get<{ tenant_id: string }>("SELECT tenant_id FROM tenant_contas WHERE email = ?", [email]);
     if (!conta) {
-      const espera = await segundosBloqueado([chaveIp]);
+      const espera = await tentar([[chaveIp, LIMITE_IP]]);
       if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
-      await registrarTentativa(chaveIp, LIMITE_IP);
       return c.json({ error: "PIN incorreto." }, 401);
     }
     tenant = conta.tenant_id;
   }
-  const chaves = [`pin:${tenant}`, chaveIp];
-  const espera = await segundosBloqueado(chaves);
+  const chaveConta = `pin:${tenant}`;
+  const espera = await tentar([[chaveConta, LIMITE_CONTA], [chaveIp, LIMITE_IP]]);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const row = await get<{ pin_hash: string }>("SELECT pin_hash FROM owner_auth WHERE tenant_id = ?", [tenant]);
-  if (!row?.pin_hash) return c.json({ error: "Esta oficina ainda não tem PIN." }, 400);
-  if (!(await verifyPin(pin, row.pin_hash))) {
-    await registrarTentativa(chaves[0], LIMITE_CONTA);
-    await registrarTentativa(chaves[1], LIMITE_IP);
+  // Oficina sem PIN responde igual a PIN errado: não diz quem tem PIN.
+  if (!row?.pin_hash || !(await verifyPin(pin, row.pin_hash))) {
     return c.json({ error: "PIN incorreto." }, 401);
   }
-  await limparTentativas(chaves[0]);
+  await limparTentativas(chaveConta);
   if (hashLegado(row.pin_hash)) {
     await run("UPDATE owner_auth SET pin_hash = ?, updated_at = datetime('now') WHERE tenant_id = ?", [await hashPin(pin), tenant]);
   }
@@ -244,22 +280,71 @@ authRoutes.post("/api/auth/pin", async (c) => {
   return c.json({ ok: true, token, tenant, slug: oficina?.slug ?? "", nome: oficina?.nome || "Oficina", tem_pin: true });
 });
 
-authRoutes.post("/api/auth/pin/criar", async (c) => {
-  const tenant = tenantId(c);
-  const body = await c.req.json().catch(() => null) as { pin?: string } | null;
+/**
+ * Confere a senha atual de uma conta desta oficina, com limite (o mesmo
+ * contador do login daquele e-mail, e o do IP). Devolve a conta que bateu,
+ * `null` se não bateu, ou os segundos de bloqueio.
+ */
+async function conferirSenhaAtual(
+  c: Parameters<typeof ipDoPedido>[0],
+  tenant: string,
+  senha: string,
+): Promise<{ email: string } | null | number> {
+  const contas = await query<{ email: string; senha_hash: string }>(
+    "SELECT email, senha_hash FROM tenant_contas WHERE tenant_id = ? AND senha_hash != '' ORDER BY id ASC",
+    [tenant],
+  );
+  const regras: Array<[string, typeof LIMITE_CONTA]> = contas.map((ct) => [`senha:${ct.email}`, LIMITE_CONTA]);
+  regras.push([`ip:${ipDoPedido(c)}`, LIMITE_IP]);
+  const espera = await tentar(regras);
+  if (espera > 0) return espera;
+  for (const conta of contas) {
+    if (senha && await verifyPin(senha, conta.senha_hash)) {
+      await limparTentativas(`senha:${conta.email}`);
+      return { email: conta.email };
+    }
+  }
+  return null;
+}
+
+const PIN_NOVO_RE = /^\d{6,8}$/;
+const PIN_NOVO_MSG = "PIN inválido. Use de 6 a 8 números.";
+
+/**
+ * Cria (primeira vez) ou troca o PIN. Rota do dono (token, ver index.ts),
+ * e ainda exige a senha atual: quem só tem um token roubado não planta um
+ * PIN para trocar a senha pelo /recuperar e trancar o dono do lado de fora.
+ * O segredo do tenant é renovado: tokens antigos param de valer.
+ */
+async function gravarPin(c: Parameters<typeof ipDoPedido>[0] & { req: { json: () => Promise<unknown> } }, tenant: string, criar: boolean) {
+  const body = await c.req.json().catch(() => null) as { pin?: string; senha_atual?: string } | null;
   const pin = String(body?.pin ?? "").trim();
-  if (!isValidPin(pin)) return c.json({ error: "PIN inválido. Use de 4 a 8 números." }, 400);
-  // Rota do dono (token do tenant, ver index.ts): a linha de owner_auth já
-  // existe, porque o token foi assinado com o segredo dela. Só grava o PIN
-  // quando ainda não há PIN; nunca sobrescreve.
+  if (!PIN_NOVO_RE.test(pin)) return { status: 400 as const, json: { error: PIN_NOVO_MSG } };
   const row = await get<{ pin_hash: string }>("SELECT pin_hash FROM owner_auth WHERE tenant_id = ?", [tenant]);
-  if (!row) return c.json({ error: "Não autorizado. Entre com a conta da oficina." }, 401);
-  if (row.pin_hash) return c.json({ error: "O PIN desta oficina já foi criado." }, 409);
+  if (!row) return { status: 401 as const, json: { error: "Não autorizado. Entre com a conta da oficina." } };
+  if (criar && row.pin_hash) {
+    return { status: 409 as const, json: { error: "O PIN desta oficina já foi criado. Para trocar, use Trocar PIN nos Ajustes." } };
+  }
+  const conferida = await conferirSenhaAtual(c, tenant, String(body?.senha_atual ?? ""));
+  if (typeof conferida === "number") return { status: 429 as const, json: { error: mensagemBloqueio(conferida) } };
+  if (!conferida) return { status: 401 as const, json: { error: "A senha atual não confere." } };
   await run(
-    "UPDATE owner_auth SET pin_hash = ?, updated_at = datetime('now') WHERE tenant_id = ? AND pin_hash = ''",
+    "UPDATE owner_auth SET pin_hash = ?, updated_at = datetime('now') WHERE tenant_id = ?",
     [await hashPin(pin), tenant],
   );
-  return c.json({ ok: true, tem_pin: true });
+  await limparTentativas(`pin:${tenant}`);
+  const token = await renovarSegredo(tenant);
+  return { status: 200 as const, json: { ok: true, tem_pin: true, token } };
+}
+
+authRoutes.post("/api/auth/pin/criar", async (c) => {
+  const r = await gravarPin(c as never, tenantId(c), true);
+  return c.json(r.json, r.status);
+});
+
+authRoutes.post("/api/auth/pin/trocar", async (c) => {
+  const r = await gravarPin(c as never, tenantId(c), false);
+  return c.json(r.json, r.status);
 });
 
 authRoutes.post("/api/auth/recuperar", async (c) => {
@@ -274,32 +359,24 @@ authRoutes.post("/api/auth/recuperar", async (c) => {
   // do pedido), e a senha trocada é só a desse e-mail.
   const chaveEmail = `senha:${email}`;
   const chaveIp = `ip:${ipDoPedido(c)}`;
-  let espera = await segundosBloqueado([chaveEmail, chaveIp]);
-  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const conta = await get<{ tenant_id: string }>("SELECT tenant_id FROM tenant_contas WHERE email = ?", [email]);
-  if (!conta) {
-    await registrarTentativa(chaveEmail, LIMITE_CONTA);
-    await registrarTentativa(chaveIp, LIMITE_IP);
-    return c.json({ error: "E-mail ou PIN incorretos." }, 401);
-  }
-  const chavePin = `pin:${conta.tenant_id}`;
-  espera = await segundosBloqueado([chavePin]);
+  const regras: Array<[string, typeof LIMITE_CONTA]> = [[chaveEmail, LIMITE_CONTA], [chaveIp, LIMITE_IP]];
+  if (conta) regras.push([`pin:${conta.tenant_id}`, LIMITE_CONTA]);
+  const espera = await tentar(regras);
   if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+  if (!conta) return c.json({ error: "E-mail ou PIN incorretos." }, 401);
   const auth = await get<{ pin_hash: string }>("SELECT pin_hash FROM owner_auth WHERE tenant_id = ?", [conta.tenant_id]);
-  if (!auth?.pin_hash) return c.json({ error: "Esta oficina ainda não tem PIN. Entre com a senha." }, 400);
-  if (!(await verifyPin(pin, auth.pin_hash))) {
-    await registrarTentativa(chaveEmail, LIMITE_CONTA);
-    await registrarTentativa(chavePin, LIMITE_CONTA);
-    await registrarTentativa(chaveIp, LIMITE_IP);
+  // Sem PIN responde igual a PIN errado (e já contou a tentativa).
+  if (!auth?.pin_hash || !(await verifyPin(pin, auth.pin_hash))) {
     return c.json({ error: "E-mail ou PIN incorretos." }, 401);
   }
   await limparTentativas(chaveEmail);
-  await limparTentativas(chavePin);
+  await limparTentativas(`pin:${conta.tenant_id}`);
   if (hashLegado(auth.pin_hash)) {
     await run("UPDATE owner_auth SET pin_hash = ?, updated_at = datetime('now') WHERE tenant_id = ?", [await hashPin(pin), conta.tenant_id]);
   }
   await run("UPDATE tenant_contas SET senha_hash = ? WHERE email = ? AND tenant_id = ?", [await hashPin(senha), email, conta.tenant_id]);
-  const token = await issueOwnerToken(conta.tenant_id);
+  const token = await renovarSegredo(conta.tenant_id);
   return c.json({ ok: true, token, tenant: conta.tenant_id });
 });
 
@@ -309,15 +386,14 @@ authRoutes.post("/api/auth/senha", async (c) => {
   const atual = String(body?.senha_atual ?? "");
   const nova = String(body?.senha_nova ?? "");
   if (nova.length < 6) return c.json({ error: "A senha nova precisa de pelo menos 6 caracteres." }, 400);
-  const conta = await get<{ email: string; senha_hash: string }>(
-    "SELECT email, senha_hash FROM tenant_contas WHERE tenant_id = ? LIMIT 1",
-    [tenant],
-  );
-  if (!conta || !(await verifyPin(atual, conta.senha_hash))) {
-    return c.json({ error: "A senha atual não confere." }, 401);
-  }
+  // Troca a senha da conta cuja senha atual bateu (com mais de um acesso,
+  // cada um troca a sua), com limite de tentativas.
+  const conta = await conferirSenhaAtual(c, tenant, atual);
+  if (typeof conta === "number") return c.json({ error: mensagemBloqueio(conta) }, 429);
+  if (!conta) return c.json({ error: "A senha atual não confere." }, 401);
   await run("UPDATE tenant_contas SET senha_hash = ? WHERE email = ? AND tenant_id = ?", [await hashPin(nova), conta.email, tenant]);
-  return c.json({ ok: true });
+  const token = await renovarSegredo(tenant);
+  return c.json({ ok: true, token });
 });
 
 authRoutes.get("/api/auth/me", async (c) => {
@@ -360,15 +436,13 @@ authRoutes.post("/api/owner/slug", async (c) => {
   const slug = String(body?.slug ?? "").trim().toLowerCase();
   if (!slugPermitido(slug)) return c.json({ error: "Esse endereço não serve. Use letras minúsculas, números e hífen." }, 400);
   if (slug === atual.slug) return c.json({ ok: true, slug, tenant, token: await issueOwnerToken(tenant) });
-  const taken = await get<{ tenant_id: string }>(
-    "SELECT tenant_id FROM tenants WHERE (slug = ? OR tenant_id = ?) AND tenant_id != ?",
-    [slug, slug, tenant],
-  );
-  const resto = slug !== tenant && (
-    await get("SELECT tenant_id FROM owner_auth WHERE tenant_id = ?", [slug])
-    || await get("SELECT id FROM tenant_contas WHERE tenant_id = ?", [slug])
-  );
-  if (taken || resto) return c.json({ error: "Este endereço já está em uso." }, 409);
+  // Em uso se outra oficina tem esse slug, ou se qualquer tabela tem linha
+  // com esse tenant_id (oficina antiga sem linha em `tenants`). Nunca se
+  // apaga nada do endereço pedido: em uso, 409.
+  const ocupado = slug === tenant
+    ? await get("SELECT tenant_id FROM tenants WHERE slug = ? AND tenant_id != ?", [slug, tenant])
+    : await slugOcupado(slug);
+  if (ocupado) return c.json({ error: "Este endereço já está em uso." }, 409);
   await run("UPDATE tenants SET slug = ?, slug_trocado_em = datetime('now') WHERE tenant_id = ?", [slug, tenant]);
   const token = await issueOwnerToken(tenant);
   return c.json({ ok: true, slug, tenant, token });

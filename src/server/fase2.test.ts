@@ -61,19 +61,20 @@ test("login de conta, sem token, token de outro tenant e sessão por PIN", async
 
   const pin = await req("/api/auth/pin/criar", {
     method: "POST",
-    body: JSON.stringify({ pin: "1234" }),
+    body: JSON.stringify({ pin: "123456", senha_atual: "senha123" }),
   }, { authorization: `Bearer ${token}` });
   assert.equal(pin.res.status, 200);
+  const tokenNovo = pin.body.token as string;
 
   const deNovo = await req("/api/auth/pin/criar", {
     method: "POST",
-    body: JSON.stringify({ pin: "5678" }),
-  }, { authorization: `Bearer ${token}` });
+    body: JSON.stringify({ pin: "567890", senha_atual: "senha123" }),
+  }, { authorization: `Bearer ${tokenNovo}` });
   assert.equal(deNovo.res.status, 409);
 
   const sessao = await req("/api/auth/pin", {
     method: "POST",
-    body: JSON.stringify({ pin: "1234", email: "dono@oficina.test" }),
+    body: JSON.stringify({ pin: "123456", email: "dono@oficina.test" }),
   });
   assert.equal(sessao.res.status, 200);
   const comPin = await req("/api/orders", undefined, { authorization: `Bearer ${sessao.body.token}` });
@@ -252,11 +253,11 @@ test("recuperação de senha pela tela pede o PIN", async () => {
   });
   await req("/api/auth/pin/criar", {
     method: "POST",
-    body: JSON.stringify({ pin: "4321" }),
+    body: JSON.stringify({ pin: "432198", senha_atual: "senha123" }),
   }, { authorization: `Bearer ${cadastro.body.token}` });
   const troca = await req("/api/auth/recuperar", {
     method: "POST",
-    body: JSON.stringify({ email: "recuperar@oficina.test", pin: "4321", senha_nova: "novasenha" }),
+    body: JSON.stringify({ email: "recuperar@oficina.test", pin: "432198", senha_nova: "novasenha" }),
   });
   assert.equal(troca.res.status, 200);
   const login = await req("/api/auth/login", {

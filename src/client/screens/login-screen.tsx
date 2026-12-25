@@ -98,7 +98,6 @@ export function LoginScreen(props: { onOk: (sessao: Sessao) => void }) {
           {modo === "entrar" && (
             <>
               <button type="button" class="btn-quiet" onClick={() => { setModo("esqueci"); setErro(""); }}>Esqueci a senha</button>
-              <button type="button" class="btn-secondary" onClick={() => { setModo("ativar"); setErro(""); }}>Primeiro acesso desta oficina</button>
               <button type="button" class="btn-secondary" onClick={() => { setModo("criar"); setErro(""); }}>Cadastrar outra oficina</button>
             </>
           )}

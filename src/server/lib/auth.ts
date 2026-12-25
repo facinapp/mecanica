@@ -119,6 +119,20 @@ export async function requireOwner(c: Ctx): Promise<OwnerClaims | null> {
   return { tenant: tokenTenant };
 }
 
+/**
+ * Troca o segredo do tenant: todo token emitido antes (inclusive um token
+ * roubado) deixa de valer. Usado ao trocar ou recuperar a senha e ao
+ * trocar o PIN. Devolve um token novo para quem fez a troca.
+ */
+export async function renovarSegredo(tenant: string): Promise<string> {
+  await ensureOwnerAuthRow(tenant);
+  await run(
+    "UPDATE owner_auth SET jwt_secret = ?, updated_at = datetime('now') WHERE tenant_id = ?",
+    [generateJwtSecret(), tenant],
+  );
+  return issueOwnerToken(tenant);
+}
+
 export async function issueOwnerToken(tenant: string): Promise<string> {
   const secret = await ensureOwnerAuthRow(tenant);
   return signOwnerToken(secret, tenant, 24 * 60 * 60);
