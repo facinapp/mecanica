@@ -109,7 +109,9 @@ export async function ensureSchema(): Promise<void> {
   let pronto = true;
   for (const sql of [...CREATES, ...ALTERS]) {
     try {
-      await db().exec(sql);
+      // O `exec` do D1 separa as instruções por quebra de linha: cada
+      // CREATE vai numa linha só, senão a tabela não nasce em produção.
+      await db().exec(sql.replace(/\s*\n\s*/g, " "));
     } catch (err) {
       if (jaAplicado(err)) continue;
       console.error("ensureSchema:", String((err as Error)?.message ?? err));

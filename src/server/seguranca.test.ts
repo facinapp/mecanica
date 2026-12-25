@@ -52,9 +52,11 @@ async function oficina(req: Req, nome = "Oficina Teste") {
   return { email, tenant: String(dono.body.tenant), slug: String(dono.body.slug), auth, token: String(dono.body.token) };
 }
 
+/** Cria o PIN (pede a senha) e troca o `auth` pelo token novo: o antigo morre. */
 async function criarPin(req: Req, auth: Record<string, string>, pin: string) {
-  const r = await req("/api/auth/pin/criar", post({ pin }), auth);
+  const r = await req("/api/auth/pin/criar", post({ pin, senha_atual: "senha123" }), auth);
   assert.equal(r.res.status, 200, r.text);
+  auth.authorization = `Bearer ${r.body.token}`;
 }
 
 function diaUtil(): string {
@@ -103,14 +105,25 @@ test("ativar: não cria conta numa oficina cadastrada nem no piloto depois que h
   assert.equal(conta.n, 0);
 });
 
-test("ativar: na instalação nova cria a primeira conta do piloto uma vez só", async () => {
+test("ativar: na instalação nova, sem o segredo do suporte, o visitante não vira dono do piloto", async () => {
+  const { req, sqlite } = ctx();
+  const anonimo = await req("/api/auth/ativar", post({ email: "visitante@x.test", senha: "senha123", nome: "Visitante" }));
+  assert.equal(anonimo.res.status, 404, anonimo.text);
+  assert.equal(anonimo.body.token, undefined);
+  const errado = await req("/api/auth/ativar", post({ email: "visitante@x.test", senha: "senha123", nome: "Visitante" }), { "x-facin-suporte": "chute" });
+  assert.equal(errado.res.status, 404, errado.text);
+  const n = sqlite.prepare("SELECT COUNT(*) as n FROM tenant_contas").get() as { n: number };
+  assert.equal(n.n, 0);
+});
+
+test("ativar: na instalação nova o suporte cria a primeira conta do piloto uma vez só", async () => {
   const { req } = ctx();
-  const primeira = await req("/api/auth/ativar", post({ email: "tales@oficina.test", senha: "senha123", nome: "Oficina Piloto" }));
+  const primeira = await req("/api/auth/ativar", post({ email: "tales@oficina.test", senha: "senha123", nome: "Oficina Piloto" }), { "x-facin-suporte": SUPORTE });
   assert.equal(primeira.res.status, 201, primeira.text);
   assert.equal(primeira.body.tenant, "default");
   const resumo = await req("/api/owner/resumo", undefined, { authorization: `Bearer ${primeira.body.token}` });
   assert.equal(resumo.res.status, 200);
-  const segunda = await req("/api/auth/ativar", post({ email: "outro@oficina.test", senha: "senha123", nome: "Outro" }));
+  const segunda = await req("/api/auth/ativar", post({ email: "outro@oficina.test", senha: "senha123", nome: "Outro" }), { "x-facin-suporte": SUPORTE });
   assert.equal(segunda.res.status, 404, segunda.text);
 });
 
@@ -146,30 +159,30 @@ test("sem token: 401 mesmo numa instalação sem nenhum PIN nem conta", async ()
 test("PIN: 5 erros bloqueiam com 429, até com o PIN certo e de outro IP", async () => {
   const { req } = ctx();
   const a = await oficina(req);
-  await criarPin(req, a.auth, "4826");
+  await criarPin(req, a.auth, "482611");
   for (let i = 0; i < 5; i++) {
-    const r = await req("/api/auth/pin", post({ email: a.email, pin: "0000" }));
+    const r = await req("/api/auth/pin", post({ email: a.email, pin: "000000" }));
     assert.equal(r.res.status, 401, `tentativa ${i + 1}`);
   }
-  const bloqueado = await req("/api/auth/pin", post({ email: a.email, pin: "4826" }));
+  const bloqueado = await req("/api/auth/pin", post({ email: a.email, pin: "482611" }));
   assert.equal(bloqueado.res.status, 429, bloqueado.text);
   assert.match(String(bloqueado.body.error), /tentativas|minuto/i);
   // O mesmo tenant por ?tenant= também está bloqueado.
-  const porTenant = await req(`/api/auth/pin?tenant=${a.tenant}`, post({ pin: "4826" }));
+  const porTenant = await req(`/api/auth/pin?tenant=${a.tenant}`, post({ pin: "482611" }));
   assert.equal(porTenant.res.status, 429);
 });
 
 test("recuperar: 5 PINs errados bloqueiam, e contam no mesmo limite do login por PIN", async () => {
   const { req } = ctx();
   const a = await oficina(req);
-  await criarPin(req, a.auth, "4826");
+  await criarPin(req, a.auth, "482611");
   for (let i = 0; i < 5; i++) {
-    const r = await req("/api/auth/recuperar", post({ email: a.email, pin: "1111", senha_nova: "invasor123" }));
+    const r = await req("/api/auth/recuperar", post({ email: a.email, pin: "111100", senha_nova: "invasor123" }));
     assert.equal(r.res.status, 401, `tentativa ${i + 1}`);
   }
-  const certo = await req("/api/auth/recuperar", post({ email: a.email, pin: "4826", senha_nova: "invasor123" }));
+  const certo = await req("/api/auth/recuperar", post({ email: a.email, pin: "482611", senha_nova: "invasor123" }));
   assert.equal(certo.res.status, 429, certo.text);
-  const pin = await req("/api/auth/pin", post({ email: a.email, pin: "4826" }));
+  const pin = await req("/api/auth/pin", post({ email: a.email, pin: "482611" }));
   assert.equal(pin.res.status, 429, "o login por PIN da mesma oficina também fica bloqueado");
   const login = await req("/api/auth/login", post({ email: a.email, senha: "senha123" }));
   assert.equal(login.res.status, 429, "e o e-mail também");
@@ -179,15 +192,15 @@ test("recuperar: o PIN de uma oficina não troca a senha de outra", async () => 
   const { req } = ctx();
   const a = await oficina(req);
   const b = await oficina(req);
-  await criarPin(req, a.auth, "4826");
-  await criarPin(req, b.auth, "9157");
+  await criarPin(req, a.auth, "482611");
+  await criarPin(req, b.auth, "915722");
   // E-mail de B com o PIN de A, até mandando o tenant de A no pedido.
-  const r = await req(`/api/auth/recuperar?tenant=${a.tenant}`, post({ email: b.email, pin: "4826", senha_nova: "invasor123" }), { "x-facin-tenant": a.tenant });
+  const r = await req(`/api/auth/recuperar?tenant=${a.tenant}`, post({ email: b.email, pin: "482611", senha_nova: "invasor123" }), { "x-facin-tenant": a.tenant });
   assert.equal(r.res.status, 401, r.text);
   const loginB = await req("/api/auth/login", post({ email: b.email, senha: "senha123" }));
   assert.equal(loginB.res.status, 200, "a senha de B não mudou");
   // Com o PIN certo, o token devolvido é da oficina dona do e-mail.
-  const ok = await req(`/api/auth/recuperar?tenant=${a.tenant}`, post({ email: b.email, pin: "9157", senha_nova: "novasenha" }));
+  const ok = await req(`/api/auth/recuperar?tenant=${a.tenant}`, post({ email: b.email, pin: "915722", senha_nova: "novasenha" }));
   assert.equal(ok.res.status, 200, ok.text);
   assert.equal(ok.body.tenant, b.tenant);
 });
@@ -219,7 +232,7 @@ test("cadastro: 5 por IP por hora; o sexto dá 429", async () => {
 test("senha e PIN em PBKDF2; hash antigo é refeito no login certo", async () => {
   const { req, sqlite } = ctx();
   const a = await oficina(req);
-  await criarPin(req, a.auth, "4826");
+  await criarPin(req, a.auth, "482611");
   const conta = sqlite.prepare("SELECT senha_hash FROM tenant_contas WHERE email = ?").get(a.email) as { senha_hash: string };
   assert.match(conta.senha_hash, /^pbkdf2\$/);
   const pin = sqlite.prepare("SELECT pin_hash FROM owner_auth WHERE tenant_id = ?").get(a.tenant) as { pin_hash: string };
@@ -438,4 +451,268 @@ test("slug: sem linha em tenants, a troca é recusada", async () => {
   const headers = await comoDono(sqlite, "/api/owner/slug?tenant=fantasma", { "x-facin-tenant": "fantasma" });
   const r = await req("/api/owner/slug", post({ slug: "fantasma-novo" }), headers);
   assert.equal(r.res.status, 403, r.text);
+});
+
+// ── Rodada 2 (revisão independente) ────────────────────────────────
+
+/** Oficina antiga: dados e segredo de dono, sem linha em `tenants`. */
+function orfa(sqlite: ReturnType<typeof ctx>["sqlite"], tenant: string, comDono = true) {
+  if (comDono) {
+    sqlite.prepare("INSERT INTO owner_auth (tenant_id, pin_hash, jwt_secret) VALUES (?, '', ?)").run(tenant, `segredo-${tenant}`);
+  }
+  sqlite.prepare("INSERT INTO clients (tenant_id, name, email, phone) VALUES (?, 'Cliente Antigo', '', '81999990000')").run(tenant);
+}
+
+function clientesDe(sqlite: ReturnType<typeof ctx>["sqlite"], tenant: string): number {
+  return (sqlite.prepare("SELECT COUNT(*) as n FROM clients WHERE tenant_id = ?").get(tenant) as { n: number }).n;
+}
+
+test("B1: troca de endereço para o slug de uma oficina antiga sem linha em tenants dá 409 e não mexe nos dados", async () => {
+  const { req, sqlite } = ctx();
+  orfa(sqlite, "oficina-antiga");
+  orfa(sqlite, "so-dados", false);
+  const a = await oficina(req);
+  for (const alvo of ["oficina-antiga", "so-dados"]) {
+    const r = await req("/api/owner/slug", post({ slug: alvo }), a.auth);
+    assert.equal(r.res.status, 409, `${alvo}: ${r.text}`);
+    assert.equal(clientesDe(sqlite, alvo), 1, `${alvo}: dados intactos`);
+  }
+  const dono = sqlite.prepare("SELECT jwt_secret FROM owner_auth WHERE tenant_id = 'oficina-antiga'").get() as { jwt_secret: string };
+  assert.equal(dono.jwt_secret, "segredo-oficina-antiga");
+  const pagina = await req("/api/public/oficina/so-dados");
+  assert.equal(pagina.res.status, 404, "o endereço não passou para a oficina nova");
+});
+
+test("B1: cadastro com o slug de uma oficina antiga (só com dados ou com dono) dá 409 e não herda nada", async () => {
+  const { req, sqlite } = ctx();
+  orfa(sqlite, "oficina-antiga");
+  orfa(sqlite, "so-dados", false);
+  for (const alvo of ["oficina-antiga", "so-dados"]) {
+    const r = await req("/api/auth/cadastro", post({ email: `novo-${alvo}@x.test`, senha: "senha123", nome: "Nova", slug: alvo }));
+    assert.equal(r.res.status, 409, `${alvo}: ${r.text}`);
+    assert.equal(r.body.token, undefined);
+    assert.equal(clientesDe(sqlite, alvo), 1);
+  }
+  // Sem slug pedido, o nome que cairia no slug da antiga ganha sufixo.
+  const auto = await req("/api/auth/cadastro", post({ email: "auto@x.test", senha: "senha123", nome: "So Dados" }));
+  assert.equal(auto.res.status, 201, auto.text);
+  assert.notEqual(auto.body.tenant, "so-dados");
+});
+
+test("B1: só linhas preguiçosas do plano grátis não ocupam o endereço; plano pago ocupa", async () => {
+  const { req, sqlite } = ctx();
+  sqlite.prepare("INSERT INTO tenant_plano (tenant_id) VALUES ('preguicosa')").run();
+  sqlite.prepare("INSERT INTO uso_mensal (tenant_id, mes, quantidade) VALUES ('preguicosa', '2026-12', 3)").run();
+  const r = await req("/api/auth/cadastro", post({ email: "p@x.test", senha: "senha123", nome: "Preguiçosa", slug: "preguicosa" }));
+  assert.equal(r.res.status, 201, r.text);
+  const uso = sqlite.prepare("SELECT COUNT(*) as n FROM uso_mensal WHERE tenant_id = 'preguicosa'").get() as { n: number };
+  assert.equal(uso.n, 0, "o uso de antes não passou para a oficina nova");
+  sqlite.prepare("INSERT INTO tenant_plano (tenant_id, plano) VALUES ('paga-antiga', 'pago')").run();
+  const pago = await req("/api/auth/cadastro", post({ email: "q@x.test", senha: "senha123", nome: "Paga", slug: "paga-antiga" }));
+  assert.equal(pago.res.status, 409, pago.text);
+});
+
+test("limite: 30 PINs errados em paralelo deixam passar no máximo 5", async () => {
+  const { req } = ctx();
+  const a = await oficina(req);
+  await criarPin(req, a.auth, "482611");
+  const rs = await Promise.all(Array.from({ length: 30 }, () => req("/api/auth/pin", post({ email: a.email, pin: "000000" }))));
+  const passaram = rs.filter((r) => r.res.status !== 429).length;
+  assert.ok(passaram <= 5, `${passaram} passaram`);
+  const certo = await req("/api/auth/pin", post({ email: a.email, pin: "482611" }));
+  assert.equal(certo.res.status, 429);
+});
+
+test("limite: /recuperar numa oficina sem PIN conta a tentativa e responde igual a PIN errado", async () => {
+  const { req, sqlite } = ctx();
+  const a = await oficina(req);
+  const r = await req("/api/auth/recuperar", post({ email: a.email, pin: "123456", senha_nova: "invasor123" }));
+  assert.equal(r.res.status, 401, r.text);
+  const n = sqlite.prepare("SELECT COUNT(*) as n FROM tentativas_login WHERE chave = ?").get(`senha:${a.email}`) as { n: number };
+  assert.equal(n.n, 1);
+  const status = await req(`/api/auth/status?tenant=${a.tenant}`);
+  assert.equal(status.body.tem_pin, undefined, "/status não diz quem tem PIN");
+});
+
+test("M1: trocar ou recuperar a senha derruba os tokens antigos", async () => {
+  const { req } = ctx();
+  const a = await oficina(req);
+  const roubado = { ...a.auth };
+  const troca = await req("/api/auth/senha", post({ senha_atual: "senha123", senha_nova: "senha456" }), a.auth);
+  assert.equal(troca.res.status, 200, troca.text);
+  assert.equal((await req("/api/owner/resumo", undefined, roubado)).res.status, 401, "token antigo morreu");
+  const novo = { authorization: `Bearer ${troca.body.token}` };
+  assert.equal((await req("/api/owner/resumo", undefined, novo)).res.status, 200);
+
+  const volta = await req("/api/auth/senha", post({ senha_atual: "senha456", senha_nova: "senha123" }), novo);
+  assert.equal(volta.res.status, 200, volta.text);
+  await criarPin(req, { authorization: `Bearer ${volta.body.token}` }, "482611");
+  const login = await req("/api/auth/login", post({ email: a.email, senha: "senha123" }));
+  const antes = { authorization: `Bearer ${login.body.token}` };
+  const rec = await req("/api/auth/recuperar", post({ email: a.email, pin: "482611", senha_nova: "senha789" }));
+  assert.equal(rec.res.status, 200, rec.text);
+  assert.equal((await req("/api/owner/resumo", undefined, antes)).res.status, 401, "recuperar também derruba");
+  assert.equal((await req("/api/owner/resumo", undefined, { authorization: `Bearer ${rec.body.token}` })).res.status, 200);
+});
+
+test("M1: senha atual errada em /senha tem limite", async () => {
+  const { req } = ctx();
+  const a = await oficina(req);
+  for (let i = 0; i < 5; i++) {
+    const r = await req("/api/auth/senha", post({ senha_atual: "errada99", senha_nova: "senha456" }), a.auth);
+    assert.equal(r.res.status, 401);
+  }
+  const r = await req("/api/auth/senha", post({ senha_atual: "senha123", senha_nova: "senha456" }), a.auth);
+  assert.equal(r.res.status, 429);
+});
+
+test("M2: token roubado sem a senha não cria nem troca o PIN; o dono troca o PIN com a senha", async () => {
+  const { req } = ctx();
+  const a = await oficina(req);
+  const semSenha = await req("/api/auth/pin/criar", post({ pin: "482611" }), a.auth);
+  assert.equal(semSenha.res.status, 401, semSenha.text);
+  const curto = await req("/api/auth/pin/criar", post({ pin: "4826", senha_atual: "senha123" }), a.auth);
+  assert.equal(curto.res.status, 400, "PIN novo tem pelo menos 6 números");
+  await criarPin(req, a.auth, "482611");
+  const trocaSemSenha = await req("/api/auth/pin/trocar", post({ pin: "999999", senha_atual: "chute123" }), a.auth);
+  assert.equal(trocaSemSenha.res.status, 401);
+  const antigo = { ...a.auth };
+  const troca = await req("/api/auth/pin/trocar", post({ pin: "731905", senha_atual: "senha123" }), a.auth);
+  assert.equal(troca.res.status, 200, troca.text);
+  assert.equal((await req("/api/owner/resumo", undefined, antigo)).res.status, 401, "trocar o PIN derruba tokens antigos");
+  assert.equal((await req("/api/auth/pin", post({ email: a.email, pin: "482611" }))).res.status, 401, "PIN velho não entra");
+  assert.equal((await req("/api/auth/pin", post({ email: a.email, pin: "731905" }))).res.status, 200);
+});
+
+test("PIN antigo de 4 números continua entrando", async () => {
+  const { req, sqlite } = ctx();
+  const a = await oficina(req);
+  const { hashPin } = await import("./core/cripto.ts");
+  sqlite.prepare("UPDATE owner_auth SET pin_hash = ? WHERE tenant_id = ?").run(await hashPin("4826"), a.tenant);
+  const r = await req("/api/auth/pin", post({ email: a.email, pin: "4826" }));
+  assert.equal(r.res.status, 200, r.text);
+});
+
+async function agendarPublico(req: Req, slug: string, i: number, headers: Record<string, string> = {}) {
+  const servicos = await req(`/api/public/servicos?slug=${slug}`);
+  return req("/api/public/agendamentos", post({
+    slug,
+    nome: `Cliente ${i}`,
+    telefone: `(81) 98888-${String(1000 + i)}`,
+    placa: `PUB${i % 10}A${String(10 + i).slice(-2)}`,
+    servico_ids: [servicos.body.servicos[0].id],
+    data: diaUtil(),
+    horario: `${String(8 + (i % 10)).padStart(2, "0")}:${i >= 10 ? "30" : "00"}`,
+  }), headers);
+}
+
+test("A1: agenda pública tem limite por IP e não gasta a cota do grátis até o dono aceitar", async () => {
+  const { req } = ctx();
+  const a = await oficina(req);
+  const ip = { "cf-connecting-ip": "198.51.100.7" };
+  for (let i = 0; i < 10; i++) {
+    const r = await agendarPublico(req, a.slug, i, ip);
+    assert.equal(r.res.status, 201, `${i}: ${r.text}`);
+  }
+  const onze = await agendarPublico(req, a.slug, 10, ip);
+  assert.equal(onze.res.status, 429, onze.text);
+  const outroIp = await agendarPublico(req, a.slug, 11, { "cf-connecting-ip": "198.51.100.8" });
+  assert.equal(outroIp.res.status, 201, "o limite é por IP, não trava a oficina");
+
+  const plano = await req("/api/owner/plano", undefined, a.auth);
+  assert.equal(plano.body.uso, 0, "OS da agenda pública não conta antes do dono aceitar");
+  const id = outroIp.body.order.id as number;
+  const aceita = await req(`/api/orders/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "em_execucao" }) }, a.auth);
+  assert.equal(aceita.res.status, 200, aceita.text);
+  await req(`/api/orders/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "pronto" }) }, a.auth);
+  assert.equal((await req("/api/owner/plano", undefined, a.auth)).body.uso, 1, "conta uma vez, quando o dono aceita");
+});
+
+test("A1: oficina que não existe responde 404 na agenda pública e nada é gravado", async () => {
+  const { req, sqlite } = ctx();
+  const r = await req("/api/public/agendamentos?tenant=fantasma", post({
+    nome: "Fulano", telefone: "(81) 98888-0000", placa: "ABC1D23", servico_ids: [1], data: diaUtil(), horario: "09:00",
+  }));
+  assert.equal(r.res.status, 404, r.text);
+  for (const path of ["/api/public/oficina?tenant=fantasma", "/api/public/servicos?tenant=fantasma", `/api/public/disponibilidade?tenant=fantasma&data=${diaUtil()}`]) {
+    assert.equal((await req(path)).res.status, 404, path);
+  }
+  for (const t of ["clients", "vehicles", "orders", "tenant_plano", "uso_mensal"]) {
+    const n = sqlite.prepare(`SELECT COUNT(*) as n FROM ${t} WHERE tenant_id = 'fantasma'`).get() as { n: number };
+    assert.equal(n.n, 0, t);
+  }
+});
+
+test("A1: oficina travada pelo plano não ganha cliente nem veículo órfão pela agenda pública", async () => {
+  const { req, sqlite } = ctx();
+  const a = await oficina(req);
+  const mes = hojeOficina().slice(0, 7);
+  sqlite.prepare("INSERT INTO uso_mensal (tenant_id, mes, quantidade) VALUES (?, ?, 99)").run(a.tenant, mes);
+  sqlite.prepare("INSERT INTO tenant_plano (tenant_id, carencia_inicio, carencia_ate, carencia_mes) VALUES (?, '2000-01-01T00:00:00.000Z', '2000-01-04T00:00:00.000Z', ?)").run(a.tenant, mes);
+  const antes = clientesDe(sqlite, a.tenant);
+  const r = await agendarPublico(req, a.slug, 1);
+  assert.equal(r.res.status, 403, r.text);
+  assert.equal(clientesDe(sqlite, a.tenant), antes);
+});
+
+test("M6: CSV neutraliza fórmula e dobra aspas; datas inválidas não vão para o nome do arquivo", async () => {
+  const { req } = ctx();
+  const a = await oficina(req);
+  await req(`/api/suporte/plano?tenant=${a.tenant}`, post({ acao: "pago" }), { "x-facin-suporte": SUPORTE });
+  const servicos = await req(`/api/public/servicos?slug=${a.slug}`);
+  const dia = diaUtil();
+  const os = await req("/api/orders", post({
+    nome: '=HYPERLINK("http://mal.example","clique")', telefone: "(81) 98888-7777", placa: "CSV1A23",
+    servico_ids: [servicos.body.servicos[0].id], data: dia, horario: "09:00",
+  }), a.auth);
+  assert.equal(os.res.status, 201, os.text);
+  const id = os.body.order.id;
+  for (const status of ["em_execucao", "pronto"]) {
+    await req(`/api/orders/${id}/status`, { method: "PATCH", body: JSON.stringify({ status }) }, a.auth);
+  }
+  await req(`/api/orders/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "entregue", forma_pagamento: "pix" }) }, a.auth);
+  const csv = await req(`/api/owner/relatorios.csv?de=${dia.slice(0, 7)}-01&ate=${addDaysISO(dia, 30)}`, undefined, a.auth);
+  assert.equal(csv.res.status, 200);
+  assert.match(csv.text, /"'=HYPERLINK\(""http:\/\/mal\.example"",""clique""\)"/);
+  assert.doesNotMatch(csv.text, /(^|,)"=/m);
+  const ruim = await req('/api/owner/relatorios.csv?de=x"%0d%0aSet-Cookie:a&ate=2026', undefined, a.auth);
+  assert.match(ruim.res.headers.get("content-disposition") ?? "", /^attachment; filename="caixa-\d{4}-\d{2}-\d{2}-a-\d{4}-\d{2}-\d{2}\.csv"$/);
+});
+
+test("suporte: sem ?tenant= explícito não marca o piloto", async () => {
+  const { req, sqlite } = ctx();
+  const r = await req("/api/suporte/plano", post({ acao: "pago" }), { "x-facin-suporte": SUPORTE });
+  assert.equal(r.res.status, 400, r.text);
+  const piloto = sqlite.prepare("SELECT plano FROM tenant_plano WHERE tenant_id = 'default'").get() as { plano: string } | undefined;
+  assert.notEqual(piloto?.plano, "pago");
+});
+
+test("acessos: o dono remove um acesso e o token de quem saiu para de valer", async () => {
+  const { req } = ctx();
+  const a = await oficina(req);
+  await req(`/api/suporte/plano?tenant=${a.tenant}`, post({ acao: "pago" }), { "x-facin-suporte": SUPORTE });
+  const novo = await req("/api/owner/acessos", post({ email: `func-${a.tenant}@x.test`, senha: "senha123", nome: "Funcionário" }), a.auth);
+  assert.equal(novo.res.status, 201, novo.text);
+  const login = await req("/api/auth/login", post({ email: `func-${a.tenant}@x.test`, senha: "senha123" }));
+  const func = { authorization: `Bearer ${login.body.token}` };
+  const lista = await req("/api/owner/acessos", undefined, a.auth);
+  const alvo = lista.body.acessos.find((x: { email: string }) => x.email.startsWith("func-"));
+  const del = await req(`/api/owner/acessos/${alvo.id}`, { method: "DELETE" }, a.auth);
+  assert.equal(del.res.status, 200, del.text);
+  assert.equal((await req("/api/owner/resumo", undefined, func)).res.status, 401);
+  assert.equal((await req("/api/owner/resumo", undefined, { authorization: `Bearer ${del.body.token}` })).res.status, 200);
+  const ultimo = lista.body.acessos.find((x: { email: string }) => x.email === a.email);
+  const sozinho = await req(`/api/owner/acessos/${ultimo.id}`, { method: "DELETE" }, { authorization: `Bearer ${del.body.token}` });
+  assert.equal(sozinho.res.status, 409, "a última conta não sai");
+});
+
+test("migração 005: cria a linha de tenants que falta para a oficina antiga, sem tocar no piloto", async () => {
+  const { sqlite } = ctx();
+  const { readFileSync } = await import("node:fs");
+  orfa(sqlite, "oficina-antiga");
+  sqlite.prepare("INSERT INTO tenant_contas (tenant_id, email, nome, senha_hash) VALUES ('so-conta', 'c@x.test', '', 'x')").run();
+  const sql = readFileSync(new URL("./migrations/005-seguranca.sql", import.meta.url), "utf8");
+  for (const linha of sql.split("\n").filter((l) => l.startsWith("INSERT"))) sqlite.exec(linha);
+  const linhas = sqlite.prepare("SELECT tenant_id, slug FROM tenants WHERE tenant_id IN ('oficina-antiga', 'so-conta') ORDER BY tenant_id").all();
+  assert.deepEqual(linhas.map((l: any) => [l.tenant_id, l.slug]), [["oficina-antiga", "oficina-antiga"], ["so-conta", "so-conta"]]);
 });

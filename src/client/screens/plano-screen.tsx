@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { api, ErroApi, type PlanoVista } from "../api.ts";
+import { api, ErroApi, setToken, type PlanoVista } from "../api.ts";
 import { Erro, Esqueleto, Titulo } from "../ui.tsx";
 import { FaixaPlano } from "../components/faixa-plano.tsx";
 import { AssinarThelinkpays, useThelinkpays } from "../components/assinar-thelinkpays.tsx";
@@ -20,10 +20,15 @@ export function PlanoScreen() {
   const [email, setEmail] = useState("");
   const [senha, setSenha] = useState("");
   const [nome, setNome] = useState("");
+  const [acessos, setAcessos] = useState<{ id: number; email: string; nome: string }[]>([]);
+  const [remover, setRemover] = useState(0);
 
   function carregar() {
     setCarregando(true);
     setErro("");
+    api<{ acessos: { id: number; email: string; nome: string }[] }>("GET", "/api/owner/acessos")
+      .then((r) => setAcessos(r.acessos ?? []))
+      .catch(() => setAcessos([]));
     api<PlanoVista>("GET", "/api/owner/plano")
       .then(setPlano)
       .catch((e) => setErro(e instanceof Error ? e.message : "Não consegui abrir o plano."))
@@ -61,6 +66,21 @@ export function PlanoScreen() {
     }
   }
 
+  async function removerAcesso(id: number) {
+    setErro("");
+    setOk("");
+    try {
+      // O segredo da oficina é renovado: quem saiu perde o acesso na hora.
+      const r = await api<{ token: string }>("DELETE", `/api/owner/acessos/${id}`);
+      setToken(r.token);
+      setRemover(0);
+      setOk("Acesso removido. Quem estava com ele precisa entrar de novo.");
+      carregar();
+    } catch (err) {
+      setErro(err instanceof ErroApi ? err.message : "Não consegui remover o acesso.");
+    }
+  }
+
   if (carregando) return <Esqueleto />;
   if (!plano) return <Erro mensagem={erro || "Não consegui abrir o plano."} onTentar={carregar} />;
 
@@ -75,6 +95,14 @@ export function PlanoScreen() {
       <div class="card" style="margin-top:14px">
         <p style="margin:0;font-weight:700">Acessos ao painel</p>
         <p class="lede">{plano.usuarios_usados} de {plano.usuarios_limite} em uso{plano.usuarios_extras ? `, com ${plano.usuarios_extras} extra anotado` : ""}.</p>
+        {acessos.length > 1 && acessos.map((a) => (
+          <div key={a.id} style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px">
+            <span>{a.nome || a.email} <span class="lede">{a.email}</span></span>
+            {remover === a.id
+              ? <button type="button" class="btn-primary" onClick={() => removerAcesso(a.id)}>Confirmar</button>
+              : <button type="button" class="btn-secondary" onClick={() => setRemover(a.id)}>Remover</button>}
+          </div>
+        ))}
       </div>
 
 <AssinarThelinkpays estado={tlp} />

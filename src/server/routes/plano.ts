@@ -13,6 +13,10 @@ import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import { hashPin } from "../core/cripto.ts";
+import { segredoConfere, segredoDoSuporte } from "../lib/suporte.ts";
+import { LIMITE_IP, ipDoPedido, mensagemBloqueio, tentar } from "../core/limite.ts";
+import { celulaCsv } from "../lib/csv.ts";
+import { renovarSegredo } from "../lib/auth.ts";
 import { hojeOficina, mesOficina } from "../../shared/calendario.ts";
 import { confirmacaoDonoMessage, lembreteDonoMessage, primeiroNome, waMeLink } from "../../shared/mensagens.ts";
 import { PLANO_MECANICA, propostasDoPlano } from "../lib/plano-config.ts";
@@ -29,23 +33,17 @@ async function exigirPago(tenant: string): Promise<PlanoEstado | null> {
   return estado.plano === "pago" ? estado : null;
 }
 
-/** Comparação em tempo constante para o segredo do suporte. */
-function segredoConfere(esperado: string, recebido: string): boolean {
-  const a = new TextEncoder().encode(esperado);
-  const b = new TextEncoder().encode(recebido);
-  let diff = a.length ^ b.length;
-  for (let i = 0; i < Math.max(a.length, b.length); i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
-  return diff === 0;
-}
-
 const ACOES_PLANO = ["pago", "equipe", "avulso", "anual", "extra", "gratis"] as const;
 type AcaoPlano = typeof ACOES_PLANO[number];
 
 function periodo(c: { req: { query: (name: string) => string | undefined } }, agora = new Date()) {
   const mes = mesOficina(agora);
-  const de = c.req.query("de") || `${mes}-01`;
+  // Só datas AAAA-MM-DD: o valor vai para o SQL (com bind) e para o nome
+  // do arquivo do CSV.
+  const data = (v: string | undefined) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : "");
+  const de = data(c.req.query("de")) || `${mes}-01`;
   const hoje = hojeOficina(agora);
-  const ate = c.req.query("ate") || hoje;
+  const ate = data(c.req.query("ate")) || hoje;
   return { de, ate };
 }
 
@@ -77,12 +75,18 @@ export function registerPlanoRoutes(app: Hono): void {
   });
 
   app.post("/api/suporte/plano", async (c) => {
-    const segredo = (c.env as Record<string, unknown> | undefined)?.FACIN_SUPORTE_TOKEN;
-    const esperado = typeof segredo === "string" ? segredo : "";
+    const esperado = segredoDoSuporte(c);
     if (!esperado) return c.json({ error: "A ativação manual do plano não está ligada neste ambiente." }, 503);
+    // Limite por IP no segredo: conta antes de conferir (core/limite.ts).
+    const espera = await tentar([[`suporte:${ipDoPedido(c)}`, LIMITE_IP]]);
+    if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
     if (!segredoConfere(esperado, c.req.header("x-facin-suporte") ?? "")) {
       return c.json({ error: "Acesso do suporte inválido." }, 401);
     }
+    // A oficina tem de vir explícita: sem ?tenant= nem header, o pedido
+    // cairia no piloto `default` sem ninguém querer.
+    const explicito = c.req.query("tenant") || c.req.header("x-facin-tenant");
+    if (!explicito) return c.json({ error: "Informe a oficina em ?tenant=." }, 400);
     const tenant = tenantId(c as never);
     const existe = await get<{ tenant_id: string }>("SELECT tenant_id FROM tenants WHERE tenant_id = ?", [tenant]).catch(() => null);
     if (!existe) return c.json({ error: "Oficina não encontrada." }, 404);
@@ -138,7 +142,7 @@ export function registerPlanoRoutes(app: Hono): void {
     const corpo = linhas.map((o) => [
       o.identifier, o.scheduled_date, o.client_name, o.plate, o.mechanic_name,
       o.forma_pagamento, o.total_price, o.comissao_valor,
-    ].map((v) => `"${String(v ?? "").replace(/"/g, "''")}"`).join(","));
+    ].map(celulaCsv).join(","));
     return new Response([cabeca, ...corpo].join("\n"), {
       headers: {
         "content-type": "text/csv; charset=utf-8",
@@ -285,5 +289,22 @@ export function registerPlanoRoutes(app: Hono): void {
       [tenant, email, nome, await hashPin(senha)],
     );
     return c.json({ ok: true }, 201);
+  });
+
+  /**
+   * Remove um acesso (ex.: alguém que saiu da oficina). A última conta não
+   * sai. O segredo do tenant é renovado, então o token de quem saiu para
+   * de valer na hora; quem removeu recebe um token novo.
+   */
+  app.delete("/api/owner/acessos/:id", async (c) => {
+    const tenant = tenantId(c);
+    const id = Number(c.req.param("id"));
+    const conta = await get<{ id: number }>("SELECT id FROM tenant_contas WHERE id = ? AND tenant_id = ?", [id, tenant]);
+    if (!conta) return c.json({ error: "Acesso não encontrado." }, 404);
+    const total = await get<{ n: number }>("SELECT COUNT(*) as n FROM tenant_contas WHERE tenant_id = ?", [tenant]);
+    if (Number(total?.n ?? 0) <= 1) return c.json({ error: "A oficina precisa de pelo menos um acesso." }, 409);
+    await run("DELETE FROM tenant_contas WHERE id = ? AND tenant_id = ?", [id, tenant]);
+    const token = await renovarSegredo(tenant);
+    return c.json({ ok: true, token });
   });
 }
