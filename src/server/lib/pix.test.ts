@@ -9,7 +9,7 @@ test("Pix: CRC16-CCITT conhecido", () => {
 
 test("Pix: payload válido com valor e CRC correto", () => {
   const payload = buildPixPayload({ chave: "oficina@exemplo.com", nome: "Oficina Piloto", cidade: "Caruaru", valor: 180, txid: "OS-1" });
-  assert.ok(payload.startsWith("000202"));
+  assert.ok(payload.startsWith("000201"));
   assert.ok(payload.includes("180.00"));
   assert.ok(validatePixPayload(payload));
   assert.equal(payload.slice(-4), crc16ccitt(payload.slice(0, -4)));
