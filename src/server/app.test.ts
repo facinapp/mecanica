@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createApp } from "./index.ts";
 import { makeTestDb } from "./test-db.ts";
-import { signOwnerToken } from "./lib/owner-crypto.ts";
+import { signOwnerToken } from "./core/cripto.ts";
 
 function isoOf(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -238,17 +238,12 @@ test("API: privacidade e health respondem", async () => {
   assert.equal(res.status, 200);
 });
 
-// ── Guarda do dono (Cloudflare Access) ─────────────────────────────
+// ── Guarda do dono (sem modo aberto, sem Cloudflare Access) ─────────
 
-const ACCESS_ENV = {
-  CF_ACCESS_TEAM_DOMAIN: "facin.cloudflareaccess.com",
-  CF_ACCESS_AUD: "f389fcbe7ebd792a452ddded64064277d9503e6ee2f050215a000e80be9d4fef",
-};
-
-function setupComAccess() {
+function setupSemToken() {
   const { db } = makeTestDb();
   const app = createApp();
-  const env = { DB: db as never, ...ACCESS_ENV };
+  const env = { DB: db as never };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
     const res = await app.request(path, { ...init, headers: { "content-type": "application/json", ...(headers ?? {}) } }, env);
     const body = await res.json().catch(() => ({}));
@@ -257,8 +252,8 @@ function setupComAccess() {
   return { app, env, req };
 }
 
-test("guarda: com Access configurado, /api/owner/* sem JWT é 401; rotas públicas seguem 200", async () => {
-  const { req } = setupComAccess();
+test("guarda: sem nenhum dono configurado, /api/owner/* sem token é 401; rotas públicas seguem 200", async () => {
+  const { req } = setupSemToken();
   const resumo = await req("/api/owner/resumo");
   assert.equal(resumo.res.status, 401);
   const caixa = await req("/api/owner/caixa");

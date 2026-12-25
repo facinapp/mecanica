@@ -10,17 +10,22 @@
  *      "Qualquer mecânico": o horário vale se ALGUM mecânico livre existir.
  * POST /api/public/agendamentos    cria cliente + veículo (placa) + OS
  *      com status `agendado`; nome + telefone (com DDD) + placa
- *      obrigatórios.
+ *      obrigatórios. Limite do núcleo (LIMITE_PUBLICO) por IP em cada oficina. A OS
+ *      da agenda pública só entra na conta do grátis quando o dono a
+ *      põe em andamento (ver lib/plano.ts): de fora, ninguém gasta a cota.
+ *      Oficina que não existe responde 404 e nada é gravado.
  *
  * Preço nunca é inventado: vem do cadastro do serviço feito pelo dono.
- * Pix só aparece com `FACIN_PIX_CHAVE` configurada; WhatsApp só aparece
- * com `FACIN_WHATSAPP` (número da oficina) configurado.
+ * Pix, WhatsApp e nome vêm das configurações de CADA oficina. As variáveis
+ * do Worker (FACIN_PIX_*, FACIN_WHATSAPP, FACIN_SHOP_NAME) só valem para o
+ * tenant piloto `default`: uma oficina sem Pix cadastrado não recebe o Pix
+ * de outra.
  */
 import { Hono } from "hono";
 import { get, query } from "../db.ts";
 import { type Busy } from "../scheduling.ts";
-import { tenantId } from "../lib/tenancy.ts";
-import { buildPixPayload } from "../lib/pix.ts";
+import { tenantId, DEFAULT_TENANT } from "../lib/tenancy.ts";
+import { buildPixPayload } from "../core/pix.ts";
 import { buildWhatsAppLink, confirmMessage } from "../lib/whatsapp.ts";
 import { digitsOnly } from "../../shared/format.ts";
 import { agora, hojeOficina, proximosDiasAbertos } from "../../shared/calendario.ts";
@@ -28,6 +33,7 @@ import { getSettings, resumoHorario, type Settings } from "../lib/settings.ts";
 import { buildHorarios } from "../lib/availability.ts";
 import { createOrder } from "../lib/create-order.ts";
 import { lerPlano } from "../lib/plano.ts";
+import { LIMITE_PUBLICO, ipDoPedido, mensagemBloqueio, tentar } from "../core/limite.ts";
 
 type Env = {
   Bindings: {
@@ -41,14 +47,6 @@ type Env = {
   };
 };
 
-function shopName(c: { env?: Record<string, unknown> }): string {
-  return (c.env?.FACIN_SHOP_NAME as string) || "Oficina";
-}
-
-function shopWhatsApp(c: { env?: Record<string, unknown> }): string {
-  return digitsOnly((c.env?.FACIN_WHATSAPP as string) || "");
-}
-
 function isPastDate(dateISO: string, now = agora()): boolean {
   return dateISO < hojeOficina(now);
 }
@@ -59,15 +57,30 @@ async function tenantDoSlug(slug: string): Promise<string | null> {
   return row?.tenant_id ?? null;
 }
 
-/** slug na query escolhe a oficina da página pública. Sem slug, vale o tenant do pedido. */
+/** A oficina existe (linha em `tenants`) ou é o piloto `default`. */
+async function oficinaExiste(tenant: string): Promise<boolean> {
+  if (tenant === DEFAULT_TENANT) return true;
+  return !!(await get("SELECT tenant_id FROM tenants WHERE tenant_id = ?", [tenant]));
+}
+
+const NAO_ENCONTRADA = "Não encontramos essa oficina.";
+const AGENDA_FECHADA = "A agenda online desta oficina não está aceitando pedidos agora. Fale com a oficina pelo WhatsApp ou telefone.";
+
+/**
+ * slug na query escolhe a oficina da página pública. Sem slug, vale o
+ * tenant do pedido, que tem de existir: um `?tenant=` inventado responde
+ * 404 antes de ler plano ou gravar qualquer linha.
+ */
 async function tenantPublico(c: { req: { query: (name: string) => string | undefined }; env?: Record<string, unknown>; get?: (key: string) => unknown }): Promise<{ tenant: string } | { error: string }> {
   const slug = c.req.query("slug") ?? "";
   if (slug) {
     const tenant = await tenantDoSlug(slug);
-    if (!tenant) return { error: "Não encontramos essa oficina." };
+    if (!tenant) return { error: NAO_ENCONTRADA };
     return { tenant };
   }
-  return { tenant: tenantId(c as never) };
+  const tenant = tenantId(c as never);
+  if (!(await oficinaExiste(tenant))) return { error: NAO_ENCONTRADA };
+  return { tenant };
 }
 
 function whatsappLink(numero: string): string {
@@ -79,12 +92,21 @@ function whatsappLink(numero: string): string {
 
 async function fichaOficina(tenant: string, env?: Record<string, unknown>) {
   const settings = await getSettings(tenant);
-  const nomeEnv = (env?.FACIN_SHOP_NAME as string) || "";
-  const waEnv = digitsOnly((env?.FACIN_WHATSAPP as string) || "");
-  const pixEnv = (env?.FACIN_PIX_CHAVE as string) || "";
-  if (!settings.nome && nomeEnv) settings.nome = nomeEnv;
-  if (!settings.whatsapp && waEnv) settings.whatsapp = waEnv;
-  if (!settings.pix_chave && pixEnv) settings.pix_chave = pixEnv;
+  // Variáveis do Worker só completam o tenant piloto. Qualquer outra
+  // oficina usa apenas o que cadastrou em Ajustes.
+  const doPiloto = tenant === DEFAULT_TENANT;
+  const nomeEnv = doPiloto ? (env?.FACIN_SHOP_NAME as string) || "" : "";
+  if (doPiloto) {
+    const waEnv = digitsOnly((env?.FACIN_WHATSAPP as string) || "");
+    const pixEnv = (env?.FACIN_PIX_CHAVE as string) || "";
+    if (!settings.nome && nomeEnv) settings.nome = nomeEnv;
+    if (!settings.whatsapp && waEnv) settings.whatsapp = waEnv;
+    if (!settings.pix_chave && pixEnv) {
+      settings.pix_chave = pixEnv;
+      settings.pix_nome = settings.pix_nome || (env?.FACIN_PIX_NOME as string) || "";
+      settings.pix_cidade = settings.pix_cidade || (env?.FACIN_PIX_CIDADE as string) || "";
+    }
+  }
   const slugRow = await get<{ slug: string; nome: string }>("SELECT slug, nome FROM tenants WHERE tenant_id = ?", [tenant]);
   const servicos = await query(
     "SELECT id, name, description, duration, price, category FROM services WHERE tenant_id = ? AND active = 1 ORDER BY id ASC",
@@ -192,9 +214,10 @@ export function registerPublicRoutes(app: Hono<Env>): void {
 
     const busy: Busy[][] = [];
     for (const m of targets) {
-      const rows = await query<{ start_time: string; end_time: string; client_name: string | null }>(
-        `SELECT o.start_time, o.end_time, cl.name as client_name
-         FROM orders o LEFT JOIN clients cl ON cl.id = o.client_id AND cl.tenant_id = o.tenant_id
+      // Rota pública: só o horário ocupado, nunca o nome de outro cliente.
+      const rows = await query<{ start_time: string; end_time: string }>(
+        `SELECT o.start_time, o.end_time
+         FROM orders o
          WHERE o.tenant_id = ? AND o.mechanic_id = ? AND o.scheduled_date = ? AND o.status != 'cancelado'`,
         [tenant, m.id, date],
       );
@@ -202,7 +225,7 @@ export function registerPublicRoutes(app: Hono<Env>): void {
         kind: "order",
         start_time: String(r.start_time).slice(0, 5),
         end_time: String(r.end_time).slice(0, 5),
-        label: r.client_name || "outro agendamento",
+        label: "outro agendamento",
       })));
     }
 
@@ -221,11 +244,22 @@ export function registerPublicRoutes(app: Hono<Env>): void {
     let tenant: string;
     if (slug) {
       const achou = await tenantDoSlug(slug);
-      if (!achou) return c.json({ error: "Não encontramos essa oficina." }, 404);
+      if (!achou) return c.json({ error: NAO_ENCONTRADA }, 404);
       tenant = achou;
     } else {
       tenant = tenantId(c);
+      if (!(await oficinaExiste(tenant))) return c.json({ error: NAO_ENCONTRADA }, 404);
     }
+    // Limite por IP em cada oficina (core/limite.ts), contado só depois de
+    // validar o pedido e conferir o horário (`antesDeGravar`): erro de
+    // formulário ou horário ocupado não gastam a vez de quem divide o IP.
+    // Sem teto global por oficina: ele deixaria qualquer um de fora travar
+    // a agenda de uma oficina.
+    const chaveLimite = `pub:${tenant}:${ipDoPedido(c)}`;
+    const antesDeGravar = async () => {
+      const espera = await tentar([[chaveLimite, LIMITE_PUBLICO]]);
+      return espera > 0 ? { status: 429 as const, error: mensagemBloqueio(espera) } : null;
+    };
     const result = await createOrder(tenant, {
       nome: String(body.nome ?? ""),
       telefone: String(body.telefone ?? ""),
@@ -239,13 +273,20 @@ export function registerPublicRoutes(app: Hono<Env>): void {
       data: String(body.data ?? ""),
       horario: String(body.horario ?? ""),
       notes: typeof body.notes === "string" ? body.notes : undefined,
-    });
+    }, { publico: true, antesDeGravar });
     if (!result.ok) {
-      return c.json({ error: result.error, conflicts: result.conflicts ?? [] }, result.status);
+      // Oficina travada pelo plano: o cliente não precisa ler a regra do
+      // plano da oficina, só saber que a agenda online está fechada.
+      if (result.status === 403) return c.json({ error: AGENDA_FECHADA }, 403);
+      // Conflito na agenda pública não diz quem está no horário (LGPD):
+      // createOrder com `publico` troca o nome do cliente por "outro
+      // agendamento", e aqui só volta o intervalo ocupado.
+      const conflicts = (result.conflicts ?? []).map((b) => ({ start_time: b.start_time, end_time: b.end_time }));
+      return c.json({ error: result.error, conflicts }, result.status);
     }
     const order = result.order as Record<string, unknown>;
     const services = await query<{ name: string }>(
-      `SELECT s.name FROM order_services os JOIN services s ON s.id = os.service_id
+      `SELECT s.name FROM order_services os JOIN services s ON s.id = os.service_id AND s.tenant_id = os.tenant_id
        WHERE os.tenant_id = ? AND os.order_id = ?`,
       [tenant, order.id],
     );
@@ -257,14 +298,14 @@ export function registerPublicRoutes(app: Hono<Env>): void {
     const pix = pixChave
       ? buildPixPayload({
           chave: pixChave,
-          nome: cfg.pix_nome || cfg.nome || shopName(c),
-          cidade: cfg.pix_cidade || (c.env?.FACIN_PIX_CIDADE as string) || undefined,
+          nome: cfg.pix_nome || ficha.nome,
+          cidade: cfg.pix_cidade || undefined,
           valor: Number(order.total_price ?? 0),
           txid: String(order.identifier ?? "FACIN"),
         })
       : null;
 
-    const wa = digitsOnly(cfg.whatsapp || cfg.telefone) || shopWhatsApp(c);
+    const wa = digitsOnly(cfg.whatsapp || cfg.telefone);
     const whatsapp = wa
       ? buildWhatsAppLink(
           wa,
@@ -279,6 +320,6 @@ export function registerPublicRoutes(app: Hono<Env>): void {
         )
       : "";
 
-    return c.json({ order, pix, whatsapp, shop: ficha.nome || shopName(c) }, 201);
+    return c.json({ order, pix, whatsapp, shop: ficha.nome }, 201);
   });
 }

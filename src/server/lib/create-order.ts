@@ -13,7 +13,7 @@ import { addMinutes, findConflicts, describeConflicts, type Busy } from "../sche
 import { nextOrderIdentifier } from "./identifiers.ts";
 import { getSettings, horarioDoDia } from "./settings.ts";
 import { normalizarHora } from "./availability.ts";
-import { podeAbrirOs, registrarOsCriada } from "./plano.ts";
+import { podeAbrirOs, registrarOsCriada, registrarOsPendente } from "./plano.ts";
 
 export interface CreateOrderInput {
   nome: string;
@@ -32,16 +32,27 @@ export interface CreateOrderInput {
 
 export type CreateOrderResult =
   | { ok: true; order: Record<string, unknown> }
-  | { ok: false; status: 400 | 403 | 409; error: string; conflicts?: Busy[] };
+  | { ok: false; status: 400 | 403 | 409 | 429; error: string; conflicts?: Busy[] };
+
+/**
+ * Chamado depois de validar tudo (formulário, horário livre, plano) e antes
+ * de gravar a primeira linha. A agenda pública conta aqui o limite por IP:
+ * erro de formulário ou horário ocupado não gastam a vez de ninguém.
+ */
+export type AntesDeGravar = () => Promise<{ status: 429; error: string } | null>;
 
 function isPastDate(dateISO: string, now: Date): boolean {
   return dateISO < hojeOficina(now);
 }
 
-async function busyForMechanic(mechanicId: number, date: string, tenant: string): Promise<Busy[]> {
+/**
+ * Horários ocupados do mecânico. Na agenda pública (`anonimo`), o rótulo
+ * nunca traz o nome de outro cliente: quem agenda vê só "outro agendamento".
+ */
+async function busyForMechanic(mechanicId: number, date: string, tenant: string, anonimo: boolean): Promise<Busy[]> {
   const rows = await query<{ start_time: string; end_time: string; client_name: string | null }>(
     `SELECT o.start_time, o.end_time, c.name as client_name
-     FROM orders o LEFT JOIN clients c ON c.id = o.client_id
+     FROM orders o LEFT JOIN clients c ON c.id = o.client_id AND c.tenant_id = o.tenant_id
      WHERE o.tenant_id = ? AND o.mechanic_id = ? AND o.scheduled_date = ? AND o.status != 'cancelado'`,
     [tenant, mechanicId, date],
   );
@@ -49,11 +60,16 @@ async function busyForMechanic(mechanicId: number, date: string, tenant: string)
     kind: "order",
     start_time: r.start_time,
     end_time: r.end_time,
-    label: r.client_name || "outro agendamento",
+    label: (!anonimo && r.client_name) || "outro agendamento",
   }));
 }
 
-export async function createOrder(tenant: string, input: CreateOrderInput): Promise<CreateOrderResult> {
+export async function createOrder(
+  tenant: string,
+  input: CreateOrderInput,
+  opts: { publico?: boolean; antesDeGravar?: AntesDeGravar } = {},
+): Promise<CreateOrderResult> {
+  const anonimo = opts.publico === true;
   const nome = (input.nome ?? "").trim();
   if (nome.length < 2) return { ok: false, status: 400, error: "Informe o nome completo." };
   if (!isValidPhoneBR(input.telefone ?? "")) {
@@ -108,22 +124,34 @@ export async function createOrder(tenant: string, input: CreateOrderInput): Prom
     "SELECT id, name FROM mechanics WHERE tenant_id = ? AND active = 1 ORDER BY id ASC",
     [tenant],
   );
-  let mechanic: { id: number; name: string } | null = null;
+  // Candidatos: o escolhido, ou os livres em ordem ("qualquer mecânico").
+  // A conferência abaixo é só para responder rápido; quem garante que o
+  // horário não vai para dois é o INSERT condicional mais adiante.
+  const candidatos: Array<{ id: number; name: string }> = [];
   if (input.mecanico_id) {
-    mechanic = mechanics.find((m) => m.id === input.mecanico_id) ?? null;
-    if (!mechanic) return { ok: false, status: 400, error: "Mecânico não encontrado." };
-    const conflicts = findConflicts(input.horario, endTime, await busyForMechanic(mechanic.id, input.data, tenant));
+    const escolhido = mechanics.find((m) => m.id === input.mecanico_id) ?? null;
+    if (!escolhido) return { ok: false, status: 400, error: "Mecânico não encontrado." };
+    const conflicts = findConflicts(input.horario, endTime, await busyForMechanic(escolhido.id, input.data, tenant, anonimo));
     if (conflicts.length > 0) {
-      return { ok: false, status: 409, error: describeConflicts(mechanic.name, conflicts), conflicts };
+      return { ok: false, status: 409, error: describeConflicts(escolhido.name, conflicts), conflicts };
     }
+    candidatos.push(escolhido);
   } else {
     for (const m of mechanics) {
-      const conflicts = findConflicts(input.horario, endTime, await busyForMechanic(m.id, input.data, tenant));
-      if (conflicts.length === 0) { mechanic = m; break; }
+      const conflicts = findConflicts(input.horario, endTime, await busyForMechanic(m.id, input.data, tenant, anonimo));
+      if (conflicts.length === 0) candidatos.push(m);
     }
-    if (!mechanic) {
-      return { ok: false, status: 409, error: "Nenhum mecânico livre neste horário. Escolha outro horário." };
-    }
+  }
+  const OCUPADO = "Nenhum mecânico livre neste horário. Escolha outro horário.";
+  if (candidatos.length === 0) return { ok: false, status: 409, error: OCUPADO };
+
+  // Plano antes de gravar cliente ou veículo: bloqueado, nada fica órfão.
+  const liberado = await podeAbrirOs(tenant, now);
+  if (!liberado.ok) return liberado;
+
+  if (opts.antesDeGravar) {
+    const barrado = await opts.antesDeGravar();
+    if (barrado) return { ok: false, ...barrado };
   }
 
   const phoneDigits = digitsOnly(input.telefone);
@@ -161,18 +189,41 @@ export async function createOrder(tenant: string, input: CreateOrderInput): Prom
     vehicleId = Number(v.lastInsertRowid);
   }
 
-  const liberado = await podeAbrirOs(tenant, now);
-  if (!liberado.ok) return liberado;
-
-  const identifier = await nextOrderIdentifier(tenant);
-  const inserted = await run(
-    `INSERT INTO orders (tenant_id, identifier, client_id, vehicle_id, mechanic_id, status,
-       scheduled_date, start_time, end_time, total_price, notes)
-     VALUES (?, ?, ?, ?, ?, 'agendado', ?, ?, ?, ?, ?)`,
-    [tenant, identifier, clientId, vehicleId, mechanic.id, input.data, input.horario, endTime, totalPrice, (input.notes ?? "").trim()],
-  );
-  const orderId = Number(inserted.lastInsertRowid);
-  await registrarOsCriada(tenant, orderId, now);
+  // INSERT condicional: grava só se o mecânico continua sem OS que encoste
+  // no intervalo, numa instrução só. Dois pedidos ao mesmo tempo para o
+  // mesmo horário: o segundo não grava (changes = 0) e tenta o próximo
+  // mecânico livre, ou responde 409.
+  let mechanic: { id: number; name: string } | null = null;
+  let orderId = 0;
+  for (const m of candidatos) {
+    const identifier = await nextOrderIdentifier(tenant);
+    const inserted = await run(
+      `INSERT INTO orders (tenant_id, identifier, client_id, vehicle_id, mechanic_id, status,
+         scheduled_date, start_time, end_time, total_price, notes)
+       SELECT ?, ?, ?, ?, ?, 'agendado', ?, ?, ?, ?, ?
+       WHERE NOT EXISTS (
+         SELECT 1 FROM orders o
+         WHERE o.tenant_id = ? AND o.mechanic_id = ? AND o.scheduled_date = ? AND o.status != 'cancelado'
+           AND substr(o.start_time, 1, 5) < ? AND substr(o.end_time, 1, 5) > ?
+       )`,
+      [tenant, identifier, clientId, vehicleId, m.id, input.data, input.horario, endTime, totalPrice, (input.notes ?? "").trim(),
+        tenant, m.id, input.data, endTime, input.horario],
+    );
+    if (Number(inserted.changes ?? 0) > 0) {
+      mechanic = m;
+      orderId = Number(inserted.lastInsertRowid);
+      break;
+    }
+  }
+  if (!mechanic) {
+    const nome = input.mecanico_id ? candidatos[0].name : "";
+    return { ok: false, status: 409, error: nome ? `${nome} acabou de ser reservado neste horário. Escolha outro horário.` : OCUPADO };
+  }
+  // OS do dono conta já. A da agenda pública só conta quando o dono a põe
+  // em andamento (PATCH /api/orders/:id/status): pedidos de fora, mesmo
+  // falsos, não gastam a cota do grátis nem travam a oficina.
+  if (anonimo) await registrarOsPendente(tenant, orderId, now);
+  else await registrarOsCriada(tenant, orderId, now);
   for (const s of ordered) {
     await run(
       "INSERT INTO order_services (tenant_id, order_id, service_id, price, duration) VALUES (?, ?, ?, ?, ?)",

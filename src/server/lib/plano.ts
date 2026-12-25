@@ -186,15 +186,48 @@ async function abrirCarencia(tenant: string, mes: string, now: Date): Promise<vo
 /** True se esta ordem entrou na conta agora. A segunda chamada não soma. */
 export async function registrarOsCriada(tenant: string, orderId: number, now = agora()): Promise<boolean> {
   const mes = mesOficina(now);
-  const ja = await get<{ order_id: number }>(
-    "SELECT order_id FROM uso_os WHERE tenant_id = ? AND order_id = ?",
-    [tenant, orderId],
-  );
-  if (ja) return false;
-  await run(
-    "INSERT INTO uso_os (tenant_id, order_id, mes, criado_em) VALUES (?, ?, ?, ?)",
+  // Uma instrução só: duas chamadas ao mesmo tempo não somam duas vezes.
+  const r = await run(
+    "INSERT OR IGNORE INTO uso_os (tenant_id, order_id, mes, criado_em) VALUES (?, ?, ?, ?)",
     [tenant, orderId, mes, now.toISOString()],
   );
+  if (Number(r.changes ?? 0) === 0) return false;
+  await somarUso(tenant, mes, now);
+  return true;
+}
+
+/** Marca de OS da agenda pública que ainda não contou (o dono não aceitou). */
+const PENDENTE = "pendente";
+
+/**
+ * OS criada pela agenda pública: fica anotada como pendente e não conta no
+ * mês. Conta quando o dono a aceita (`aceitarOsPendente`). OS antiga, sem
+ * linha em `uso_os` (de antes da migração 004), nunca passa a contar.
+ */
+export async function registrarOsPendente(tenant: string, orderId: number, now = agora()): Promise<void> {
+  await run(
+    "INSERT OR IGNORE INTO uso_os (tenant_id, order_id, mes, criado_em) VALUES (?, ?, ?, ?)",
+    [tenant, orderId, PENDENTE, now.toISOString()],
+  );
+}
+
+export async function osPendente(tenant: string, orderId: number): Promise<boolean> {
+  return !!(await get("SELECT 1 AS x FROM uso_os WHERE tenant_id = ? AND order_id = ? AND mes = ?", [tenant, orderId, PENDENTE]));
+}
+
+/** O dono aceitou a OS pública: entra na conta do mês, uma vez só. */
+export async function aceitarOsPendente(tenant: string, orderId: number, now = agora()): Promise<boolean> {
+  const mes = mesOficina(now);
+  const r = await run(
+    "UPDATE uso_os SET mes = ?, criado_em = ? WHERE tenant_id = ? AND order_id = ? AND mes = ?",
+    [mes, now.toISOString(), tenant, orderId, PENDENTE],
+  );
+  if (Number(r.changes ?? 0) === 0) return false;
+  await somarUso(tenant, mes, now);
+  return true;
+}
+
+async function somarUso(tenant: string, mes: string, now: Date): Promise<void> {
   await run(
     `INSERT INTO uso_mensal (tenant_id, mes, quantidade) VALUES (?, ?, 1)
      ON CONFLICT(tenant_id, mes) DO UPDATE SET quantidade = quantidade + 1`,
@@ -212,7 +245,6 @@ export async function registrarOsCriada(tenant: string, orderId: number, now = a
       if (linha?.carencia_mes !== mes) await abrirCarencia(tenant, mes, now);
     }
   }
-  return true;
 }
 
 export async function podeAbrirOs(

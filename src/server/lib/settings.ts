@@ -6,6 +6,7 @@
 import { get, run } from "../db.ts";
 import { weekdayIndex } from "../../shared/calendario.ts";
 import { isValidTimeBR } from "../../shared/format.ts";
+import { chavePixValida } from "../core/pix.ts";
 
 export interface DiaHorario {
   aberto: boolean;
@@ -181,6 +182,9 @@ export async function saveSettings(tenant: string, patch: SettingsPatch): Promis
   proximo.pix_cidade = proximo.pix_cidade.trim().slice(0, 40);
   proximo.email_controlador = proximo.email_controlador.trim().toLowerCase().slice(0, 120);
   if (proximo.nome.length > 0 && proximo.nome.length < 2) return { ok: false, error: "O nome da oficina precisa de pelo menos 2 letras." };
+  if (!chavePixValida(proximo.pix_chave)) {
+    return { ok: false, error: "Chave Pix inválida. Use CPF ou CNPJ (só números), celular com +55, e-mail ou a chave aleatória." };
+  }
   const erroHora = validarHorarios(proximo.horarios);
   if (erroHora) return { ok: false, error: erroHora };
   if (proximo.intervalo_min < 15 || proximo.intervalo_min > 180) {

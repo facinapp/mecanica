@@ -6,10 +6,17 @@ import { addDaysISO, definirRelogioParaTestes, hojeOficina, weekdayIndex } from 
 import { classificarUso } from "./lib/plano.ts";
 import { PLANO_MECANICA } from "./lib/plano-config.ts";
 
+const SUPORTE = "segredo-do-suporte-teste";
+
+/** O plano pago vem do suporte (ou do thelinkpays), nunca do dono. */
+function viaSuporte(tenant: string) {
+  return [`/api/suporte/plano?tenant=${tenant}`, { "x-facin-suporte": SUPORTE }] as const;
+}
+
 function ctx() {
   const { db } = makeTestDb();
   const app = createApp();
-  const env = { DB: db as never };
+  const env = { DB: db as never, FACIN_SUPORTE_TOKEN: SUPORTE };
   const req = async (path: string, init?: RequestInit, headers?: Record<string, string>) => {
     const res = await app.request(path, {
       ...init,
@@ -38,7 +45,9 @@ async function oficina(req: ReturnType<typeof ctx>["req"]) {
   let dia = addDaysISO(hojeOficina(), 6);
   while (weekdayIndex(dia) === 0) dia = addDaysISO(dia, 1);
   const auth = { authorization: `Bearer ${dono.body.token}` };
-  const abrir = (i: number) => req("/api/public/agendamentos", {
+  // OS aberta pelo dono no painel: conta na hora. A da agenda pública só
+  // conta quando o dono a aceita (teste em seguranca.test.ts).
+  const abrir = (i: number) => req("/api/orders", {
     method: "POST",
     body: JSON.stringify({
       slug: dono.body.slug,
@@ -178,13 +187,15 @@ test("plano pago não bloqueia e libera relatório; grátis não vê o relatóri
   definirRelogioParaTestes(() => new Date("2026-05-06T15:00:00.000Z"));
   try {
     const { req } = ctx();
-    const { auth, abrir } = await oficina(req);
+    const { dono, auth, abrir } = await oficina(req);
     const trava = await req("/api/owner/relatorios", undefined, auth);
     assert.equal(trava.res.status, 403);
-    const pago = await req("/api/owner/plano", { method: "POST", body: JSON.stringify({ acao: "pago" }) }, auth);
-    assert.equal(pago.res.status, 200);
+    const doDono = await req("/api/owner/plano", { method: "POST", body: JSON.stringify({ acao: "pago" }) }, auth);
+    assert.equal(doDono.res.status, 403, "o dono não se coloca no pago");
+    const [rota, headers] = viaSuporte(String(dono.body.tenant));
+    const pago = await req(rota, { method: "POST", body: JSON.stringify({ acao: "pago" }) }, headers);
+    assert.equal(pago.res.status, 200, pago.text);
     assert.equal(pago.body.plano, "pago");
-    assert.match(String(pago.body.aviso_preco), /sem cobrança/i);
     for (let i = 0; i < PLANO_MECANICA.tetoOsCriadasMesGratis + 3; i++) {
       const r = await abrir(i);
       assert.equal(r.res.status, 201, `${i} ${JSON.stringify(r.body)}`);
@@ -218,13 +229,14 @@ test("tenant A não altera o uso do tenant B", async () => {
 
 test("marca aparece no grátis e some no pago", async () => {
   const { req } = ctx();
-  const { dono, auth } = await oficina(req);
+  const { dono } = await oficina(req);
   const slug = dono.body.slug as string;
   const gratis = await req(`/api/public/oficina/${slug}`);
   assert.equal(gratis.body.mostrar_marca, true);
   assert.equal(gratis.body.marca_linha, "Horário marcado pelo facin.app");
   assert.equal(gratis.body.uso, undefined);
-  await req("/api/owner/plano", { method: "POST", body: JSON.stringify({ acao: "pago" }) }, auth);
+  const [rota, headers] = viaSuporte(String(dono.body.tenant));
+  await req(rota, { method: "POST", body: JSON.stringify({ acao: "pago" }) }, headers);
   const pago = await req(`/api/public/oficina/${slug}`);
   assert.equal(pago.body.mostrar_marca, false);
   assert.equal(pago.body.marca_linha, "");

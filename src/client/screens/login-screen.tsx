@@ -76,7 +76,7 @@ export function LoginScreen(props: { onOk: (sessao: Sessao) => void }) {
           )}
           <Campo label="E-mail" value={email} onInput={setEmail} type="email" inputMode="email" autoComplete="username" />
           {modo === "esqueci" && (
-            <Campo label="PIN da oficina" value={pin} onInput={setPin} inputMode="numeric" placeholder="4 a 6 números" />
+            <Campo label="PIN da oficina" value={pin} onInput={setPin} inputMode="numeric" placeholder="4 a 8 números" />
           )}
           <Campo
             label={modo === "esqueci" ? "Senha nova" : "Senha"}
@@ -98,7 +98,6 @@ export function LoginScreen(props: { onOk: (sessao: Sessao) => void }) {
           {modo === "entrar" && (
             <>
               <button type="button" class="btn-quiet" onClick={() => { setModo("esqueci"); setErro(""); }}>Esqueci a senha</button>
-              <button type="button" class="btn-secondary" onClick={() => { setModo("ativar"); setErro(""); }}>Primeiro acesso desta oficina</button>
               <button type="button" class="btn-secondary" onClick={() => { setModo("criar"); setErro(""); }}>Cadastrar outra oficina</button>
             </>
           )}

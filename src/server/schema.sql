@@ -132,10 +132,14 @@ CREATE INDEX IF NOT EXISTS idx_order_parts_order ON order_parts (tenant_id, orde
 
 -- Conta do dono e página pública (fases 2 e 3). tenant_id é estável;
 -- o slug da URL /p/<slug> pode mudar sem reescrever as ordens.
+-- Um endereço está em uso se QUALQUER tabela com tenant_id tiver linha dele
+-- (routes/auth.ts `slugOcupado`): oficina antiga sem linha aqui também.
+-- A migração 005 cria a linha que falta para essas oficinas.
 CREATE TABLE IF NOT EXISTS tenants (
   tenant_id TEXT PRIMARY KEY,
   nome TEXT NOT NULL DEFAULT '',
   slug TEXT NOT NULL UNIQUE,
+  slug_trocado_em TEXT NOT NULL DEFAULT '',
   created_at TEXT DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS tenant_contas (
@@ -207,3 +211,11 @@ CREATE TABLE IF NOT EXISTS uso_os (
   PRIMARY KEY (tenant_id, order_id)
 );
 CREATE INDEX IF NOT EXISTS idx_uso_os_mes ON uso_os (tenant_id, mes);
+
+-- Limite de tentativas de login, recuperação e cadastro (core/limite.ts).
+CREATE TABLE IF NOT EXISTS tentativas_login (
+  chave TEXT PRIMARY KEY,
+  tentativas INTEGER NOT NULL DEFAULT 0,
+  janela_inicio INTEGER NOT NULL DEFAULT 0,
+  bloqueado_ate INTEGER NOT NULL DEFAULT 0
+);

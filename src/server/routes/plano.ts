@@ -1,11 +1,22 @@
 /**
  * Plano, uso do mês e os recursos que o pago destrava.
- * Ativação é registro manual. Não cobra e não chama gateway.
+ *
+ * O plano pago só vem do thelinkpays (assinatura) ou do suporte:
+ *  - POST /api/owner/plano (dono): só volta ao grátis. Pago, equipe,
+ *    avulso, anual e usuário extra respondem 403, com ou sem thelinkpays.
+ *  - POST /api/suporte/plano (suporte): registro manual, protegido pelo
+ *    segredo `FACIN_SUPORTE_TOKEN` no header `x-facin-suporte`. Sem o
+ *    segredo configurado no Worker, a rota fica desligada (503). A oficina
+ *    vem de `?tenant=` ou `x-facin-tenant` e tem de existir.
  */
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
-import { hashSecret } from "../lib/owner-crypto.ts";
+import { hashPin } from "../core/cripto.ts";
+import { segredoConfere, segredoDoSuporte } from "../lib/suporte.ts";
+import { LIMITE_IP, ipDoPedido, mensagemBloqueio, tentar } from "../core/limite.ts";
+import { celulaCsv } from "../lib/csv.ts";
+import { conferirSenhaAtual, renovarSegredo } from "../lib/auth.ts";
 import { hojeOficina, mesOficina } from "../../shared/calendario.ts";
 import { confirmacaoDonoMessage, lembreteDonoMessage, primeiroNome, waMeLink } from "../../shared/mensagens.ts";
 import { PLANO_MECANICA, propostasDoPlano } from "../lib/plano-config.ts";
@@ -22,11 +33,17 @@ async function exigirPago(tenant: string): Promise<PlanoEstado | null> {
   return estado.plano === "pago" ? estado : null;
 }
 
+const ACOES_PLANO = ["pago", "equipe", "avulso", "anual", "extra", "gratis"] as const;
+type AcaoPlano = typeof ACOES_PLANO[number];
+
 function periodo(c: { req: { query: (name: string) => string | undefined } }, agora = new Date()) {
   const mes = mesOficina(agora);
-  const de = c.req.query("de") || `${mes}-01`;
+  // Só datas AAAA-MM-DD: o valor vai para o SQL (com bind) e para o nome
+  // do arquivo do CSV.
+  const data = (v: string | undefined) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : "");
+  const de = data(c.req.query("de")) || `${mes}-01`;
   const hoje = hojeOficina(agora);
-  const ate = c.req.query("ate") || hoje;
+  const ate = data(c.req.query("ate")) || hoje;
   return { de, ate };
 }
 
@@ -45,12 +62,41 @@ export function registerPlanoRoutes(app: Hono): void {
   app.post("/api/owner/plano", async (c) => {
     const body = await c.req.json().catch(() => null) as { acao?: string } | null;
     const acao = body?.acao;
-    const validas = ["pago", "equipe", "avulso", "anual", "extra", "gratis"] as const;
-    if (!acao || !validas.includes(acao as typeof validas[number])) {
+    if (!acao || !ACOES_PLANO.includes(acao as AcaoPlano)) {
       return c.json({ error: "Escolha o que registrar: pago, equipe, avulso, anual, extra ou grátis." }, 400);
     }
-    const estado = await registrarPlanoManual(tenantId(c), acao as typeof validas[number]);
+    // O dono nunca se coloca no pago (nem compra usuário extra) sozinho:
+    // isso vem da assinatura no thelinkpays ou do suporte.
+    if (acao !== "gratis") {
+      return c.json({ error: "O plano pago é assinado pelo thelinkpays. Use o botão Assinar o plano pago ou fale com o suporte." }, 403);
+    }
+    const estado = await registrarPlanoManual(tenantId(c), "gratis");
     return c.json({ ok: true, ...estado, proposta: propostasDoPlano(), aviso_preco: "Registro manual. Sem cobrança automática." });
+  });
+
+  app.post("/api/suporte/plano", async (c) => {
+    const esperado = segredoDoSuporte(c);
+    if (!esperado) return c.json({ error: "A ativação manual do plano não está ligada neste ambiente." }, 503);
+    // Limite por IP no segredo: conta antes de conferir (core/limite.ts).
+    const espera = await tentar([[`suporte:${ipDoPedido(c)}`, LIMITE_IP]]);
+    if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+    if (!segredoConfere(esperado, c.req.header("x-facin-suporte") ?? "")) {
+      return c.json({ error: "Acesso do suporte inválido." }, 401);
+    }
+    // A oficina tem de vir explícita: sem ?tenant= nem header, o pedido
+    // cairia no piloto `default` sem ninguém querer.
+    const explicito = c.req.query("tenant") || c.req.header("x-facin-tenant");
+    if (!explicito) return c.json({ error: "Informe a oficina em ?tenant=." }, 400);
+    const tenant = tenantId(c as never);
+    const existe = await get<{ tenant_id: string }>("SELECT tenant_id FROM tenants WHERE tenant_id = ?", [tenant]).catch(() => null);
+    if (!existe) return c.json({ error: "Oficina não encontrada." }, 404);
+    const body = await c.req.json().catch(() => null) as { acao?: string } | null;
+    const acao = body?.acao;
+    if (!acao || !ACOES_PLANO.includes(acao as AcaoPlano)) {
+      return c.json({ error: "Escolha o que registrar: pago, equipe, avulso, anual, extra ou grátis." }, 400);
+    }
+    const estado = await registrarPlanoManual(tenant, acao as AcaoPlano);
+    return c.json({ ok: true, ...estado });
   });
 
   app.get("/api/owner/relatorios", async (c) => {
@@ -96,7 +142,7 @@ export function registerPlanoRoutes(app: Hono): void {
     const corpo = linhas.map((o) => [
       o.identifier, o.scheduled_date, o.client_name, o.plate, o.mechanic_name,
       o.forma_pagamento, o.total_price, o.comissao_valor,
-    ].map((v) => `"${String(v ?? "").replace(/"/g, "''")}"`).join(","));
+    ].map(celulaCsv).join(","));
     return new Response([cabeca, ...corpo].join("\n"), {
       headers: {
         "content-type": "text/csv; charset=utf-8",
@@ -117,7 +163,7 @@ export function registerPlanoRoutes(app: Hono): void {
     }>(
       `SELECT o.id, o.status, o.scheduled_date, o.start_time,
               c.name as client_name, c.phone, v.plate, m.name as mechanic_name,
-              (SELECT GROUP_CONCAT(s.name, ', ') FROM order_services os JOIN services s ON s.id = os.service_id WHERE os.order_id = o.id AND os.tenant_id = o.tenant_id) as service_names
+              (SELECT GROUP_CONCAT(s.name, ', ') FROM order_services os JOIN services s ON s.id = os.service_id AND s.tenant_id = os.tenant_id WHERE os.order_id = o.id AND os.tenant_id = o.tenant_id) as service_names
        FROM orders o
        LEFT JOIN clients c ON c.id = o.client_id AND c.tenant_id = o.tenant_id
        LEFT JOIN vehicles v ON v.id = o.vehicle_id AND v.tenant_id = o.tenant_id
@@ -225,23 +271,52 @@ export function registerPlanoRoutes(app: Hono): void {
     });
   });
 
+  /**
+   * Novo acesso. Pede a senha da conta principal (`senha_atual`): um token
+   * roubado não cria uma conta com a senha do invasor para usá-la depois
+   * como "senha atual" (PIN, /recuperar) e tirar o dono.
+   */
   app.post("/api/owner/acessos", async (c) => {
     const tenant = tenantId(c);
-    const body = await c.req.json().catch(() => null) as { email?: string; senha?: string; nome?: string } | null;
+    const body = await c.req.json().catch(() => null) as { email?: string; senha?: string; nome?: string; senha_atual?: string } | null;
     const email = String(body?.email ?? "").trim().toLowerCase();
     const senha = String(body?.senha ?? "");
     const nome = String(body?.nome ?? "").trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return c.json({ error: "E-mail inválido." }, 400);
     if (senha.length < 6) return c.json({ error: "A senha precisa de pelo menos 6 caracteres." }, 400);
     if (nome.length < 2) return c.json({ error: "Informe o nome de quem vai entrar." }, 400);
+    const conferida = await conferirSenhaAtual(c as never, tenant, String(body?.senha_atual ?? ""), { soPrincipal: true });
+    if (typeof conferida === "number") return c.json({ error: mensagemBloqueio(conferida) }, 429);
+    if (!conferida) return c.json({ error: "Confirme com a senha da conta principal da oficina." }, 401);
     const vaga = await podeNovoAcesso(tenant);
     if (!vaga.ok) return c.json({ error: vaga.error }, 403);
     const dupe = await get("SELECT email FROM tenant_contas WHERE email = ?", [email]);
     if (dupe) return c.json({ error: "Este e-mail já tem conta." }, 409);
     await run(
       "INSERT INTO tenant_contas (tenant_id, email, nome, senha_hash) VALUES (?, ?, ?, ?)",
-      [tenant, email, nome, await hashSecret(senha)],
+      [tenant, email, nome, await hashPin(senha)],
     );
     return c.json({ ok: true }, 201);
+  });
+
+  /**
+   * Remove um acesso (ex.: alguém que saiu da oficina). Pede a senha da
+   * conta principal, e a conta principal não sai (nenhum acesso tira o
+   * dono). O segredo do tenant é renovado, então o token de quem saiu para
+   * de valer na hora; quem removeu recebe um token novo.
+   */
+  app.delete("/api/owner/acessos/:id", async (c) => {
+    const tenant = tenantId(c);
+    const id = Number(c.req.param("id"));
+    const body = await c.req.json().catch(() => null) as { senha_atual?: string } | null;
+    const conta = await get<{ id: number }>("SELECT id FROM tenant_contas WHERE id = ? AND tenant_id = ?", [id, tenant]);
+    if (!conta) return c.json({ error: "Acesso não encontrado." }, 404);
+    const conferida = await conferirSenhaAtual(c as never, tenant, String(body?.senha_atual ?? ""), { soPrincipal: true });
+    if (typeof conferida === "number") return c.json({ error: mensagemBloqueio(conferida) }, 429);
+    if (!conferida) return c.json({ error: "Confirme com a senha da conta principal da oficina." }, 401);
+    if (conferida.id === id) return c.json({ error: "A conta principal da oficina não sai. Para trocar de dono, fale com o suporte." }, 409);
+    await run("DELETE FROM tenant_contas WHERE id = ? AND tenant_id = ?", [id, tenant]);
+    const token = await renovarSegredo(tenant);
+    return c.json({ ok: true, token });
   });
 }

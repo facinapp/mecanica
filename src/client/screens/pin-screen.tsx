@@ -1,9 +1,10 @@
 import { useState } from "preact/hooks";
-import { api } from "../api.ts";
+import { api, setToken } from "../api.ts";
 import { Marca } from "../ui.tsx";
 
 export function PinScreen(props: { onOk: () => void }) {
   const [pin, setPin] = useState("");
+  const [senha, setSenha] = useState("");
   const [erro, setErro] = useState("");
   const [ocupado, setOcupado] = useState(false);
 
@@ -12,7 +13,10 @@ export function PinScreen(props: { onOk: () => void }) {
     setErro("");
     setOcupado(true);
     try {
-      await api("POST", "/api/auth/pin/criar", { pin });
+      // Pede a senha: um token roubado sozinho não cria o PIN. O segredo
+      // da oficina é renovado e este aparelho fica com o token novo.
+      const r = await api<{ token: string }>("POST", "/api/auth/pin/criar", { pin, senha_atual: senha });
+      setToken(r.token);
       props.onOk();
     } catch (err) {
       setErro(err instanceof Error ? err.message : "Não deu certo agora. Tente de novo.");
@@ -32,7 +36,7 @@ export function PinScreen(props: { onOk: () => void }) {
           </div>
         </div>
         <h1 class="titulo" style="margin-top:28px">Crie o PIN</h1>
-        <p class="lede">De 4 a 6 números. Ele abre o painel no celular e também troca a senha se você esquecer. Só dá para criar uma vez.</p>
+        <p class="lede">De 6 a 8 números. Ele abre o painel no celular e também troca a senha se você esquecer. Para trocar depois, use os Ajustes.</p>
         <form onSubmit={criar} class="stack">
           <label>
             <span class="label">PIN</span>
@@ -40,14 +44,19 @@ export function PinScreen(props: { onOk: () => void }) {
               class="field"
               inputMode="numeric"
               autocomplete="off"
-              maxlength={6}
+              maxlength={8}
               value={pin}
-              onInput={(e) => setPin((e.target as HTMLInputElement).value.replace(/\D/g, "").slice(0, 6))}
+              onInput={(e) => setPin((e.target as HTMLInputElement).value.replace(/\D/g, "").slice(0, 8))}
               style="letter-spacing:.4em;font-weight:700;font-size:1.4rem"
             />
           </label>
+          <label>
+            <span class="label">Senha da conta principal</span>
+            <input class="field" type="password" autocomplete="current-password" value={senha}
+              onInput={(e) => setSenha((e.target as HTMLInputElement).value)} />
+          </label>
           {erro && <p class="erro">{erro}</p>}
-          <button class="btn-primary" type="submit" disabled={ocupado || pin.length < 4}>
+          <button class="btn-primary" type="submit" disabled={ocupado || pin.length < 6 || !senha}>
             {ocupado ? "Salvando…" : "Criar PIN"}
           </button>
         </form>

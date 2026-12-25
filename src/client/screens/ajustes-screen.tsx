@@ -9,6 +9,8 @@ export function AjustesScreen(props: { sessao: Sessao; onSessao: (s: Sessao) => 
   const [slug, setSlug] = useState(props.sessao.slug);
   const [senhaAtual, setSenhaAtual] = useState("");
   const [senhaNova, setSenhaNova] = useState("");
+  const [senhaPin, setSenhaPin] = useState("");
+  const [pinNovo, setPinNovo] = useState("");
   const [erro, setErro] = useState("");
   const [ok, setOk] = useState("");
   const [carregando, setCarregando] = useState(true);
@@ -55,12 +57,30 @@ export function AjustesScreen(props: { sessao: Sessao; onSessao: (s: Sessao) => 
     setErro("");
     setOk("");
     try {
-      await api("POST", "/api/auth/senha", { senha_atual: senhaAtual, senha_nova: senhaNova });
+      // A troca renova o segredo da oficina: o token antigo (e qualquer
+      // cópia roubada) para de valer, e este aparelho fica com o novo.
+      const r = await api<{ token: string }>("POST", "/api/auth/senha", { senha_atual: senhaAtual, senha_nova: senhaNova });
+      setToken(r.token);
       setSenhaAtual("");
       setSenhaNova("");
-      setOk("Senha trocada.");
+      setOk("Senha trocada. Os outros aparelhos precisam entrar de novo.");
     } catch (err) {
       setErro(err instanceof Error ? err.message : "Não consegui trocar a senha.");
+    }
+  }
+
+  async function trocarPin(e: Event) {
+    e.preventDefault();
+    setErro("");
+    setOk("");
+    try {
+      const r = await api<{ token: string }>("POST", "/api/auth/pin/trocar", { senha_atual: senhaPin, pin: pinNovo });
+      setToken(r.token);
+      setSenhaPin("");
+      setPinNovo("");
+      setOk("PIN trocado. Os outros aparelhos precisam entrar de novo.");
+    } catch (err) {
+      setErro(err instanceof Error ? err.message : "Não consegui trocar o PIN.");
     }
   }
 
@@ -78,8 +98,11 @@ export function AjustesScreen(props: { sessao: Sessao; onSessao: (s: Sessao) => 
         <Campo label="Telefone" value={cfg.telefone} onInput={(v) => setCfg({ ...cfg, telefone: v })} inputMode="tel" />
         <Campo label="WhatsApp" value={cfg.whatsapp} onInput={(v) => setCfg({ ...cfg, whatsapp: v })} inputMode="tel" />
         <Campo label="E-mail do controlador (LGPD)" value={cfg.email_controlador} onInput={(v) => setCfg({ ...cfg, email_controlador: v })} inputMode="email" />
-        <Campo label="Chave Pix" value={cfg.pix_chave} onInput={(v) => setCfg({ ...cfg, pix_chave: v })} />
+        <Campo label="Chave Pix" value={cfg.pix_chave} onInput={(v) => setCfg({ ...cfg, pix_chave: v })} placeholder="CPF, CNPJ, +55 celular, e-mail ou chave aleatória" />
+        <Campo label="Nome no Pix" value={cfg.pix_nome} onInput={(v) => setCfg({ ...cfg, pix_nome: v })} placeholder="Como aparece no app do banco" />
+        <Campo label="Cidade no Pix" value={cfg.pix_cidade} onInput={(v) => setCfg({ ...cfg, pix_cidade: v })} />
         <Campo label="Endereço da página" value={slug} onInput={setSlug} placeholder="minha-oficina" />
+        <p class="lede" style="margin:0">O endereço da página pode ser trocado uma vez, antes do plano pago. Depois, pelo suporte.</p>
         {slug && <a href={`/p/${slug}`} style="color:#12663D;font-weight:650">Ver página pública</a>}
         <p style="margin:8px 0 0;font-weight:700">Expediente</p>
         {DIAS.map((nome, i) => {
@@ -106,6 +129,13 @@ export function AjustesScreen(props: { sessao: Sessao; onSessao: (s: Sessao) => 
         <Campo label="Senha atual" value={senhaAtual} onInput={setSenhaAtual} type="password" />
         <Campo label="Senha nova" value={senhaNova} onInput={setSenhaNova} type="password" />
         <button class="btn-secondary" style="margin-top:12px" type="submit">Trocar senha</button>
+      </form>
+      <form onSubmit={trocarPin} class="card" style="margin-top:16px">
+        <p style="margin:0;font-weight:700">Trocar o PIN</p>
+        <p class="lede">De 6 a 8 números. Pede a senha da conta principal (a do cadastro).</p>
+        <Campo label="Senha atual" value={senhaPin} onInput={setSenhaPin} type="password" />
+        <Campo label="PIN novo" value={pinNovo} onInput={(v) => setPinNovo(v.replace(/\D/g, "").slice(0, 8))} inputMode="numeric" />
+        <button class="btn-secondary" style="margin-top:12px" type="submit">Trocar PIN</button>
       </form>
       <button type="button" class="btn-quiet" onClick={props.onSair}>Sair</button>
     </div>

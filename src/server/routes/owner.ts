@@ -19,9 +19,10 @@ import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import { createOrder } from "../lib/create-order.ts";
+import { aceitarOsPendente, osPendente, podeAbrirOs } from "../lib/plano.ts";
 import {
   canTransition, isCompletion, isValidFormaPagamento, orderStatusLabel,
-  applyStockDecrement, applyStockReturn, summarizeCaixa,
+  applyStockDecrement, summarizeCaixa,
 } from "../lib/orders.ts";
 import { digitsOnly } from "../../shared/format.ts";
 import { hojeOficina } from "../../shared/calendario.ts";
@@ -45,22 +46,22 @@ async function orderDetail(tenant: string, id: number) {
             v.plate, v.brand as vehicle_brand, v.model as vehicle_model, v.year as vehicle_year,
             m.name as mechanic_name
      FROM orders o
-     LEFT JOIN clients c ON c.id = o.client_id
-     LEFT JOIN vehicles v ON v.id = o.vehicle_id
-     LEFT JOIN mechanics m ON m.id = o.mechanic_id
+     LEFT JOIN clients c ON c.id = o.client_id AND c.tenant_id = o.tenant_id
+     LEFT JOIN vehicles v ON v.id = o.vehicle_id AND v.tenant_id = o.tenant_id
+     LEFT JOIN mechanics m ON m.id = o.mechanic_id AND m.tenant_id = o.tenant_id
      WHERE o.id = ? AND o.tenant_id = ?`,
     [id, tenant],
   );
   if (!order) return null;
   const services = await query(
     `SELECT os.id, os.service_id, s.name, os.price, os.duration
-     FROM order_services os JOIN services s ON s.id = os.service_id
+     FROM order_services os JOIN services s ON s.id = os.service_id AND s.tenant_id = os.tenant_id
      WHERE os.tenant_id = ? AND os.order_id = ?`,
     [tenant, id],
   );
   const parts = await query(
     `SELECT op.id, op.part_id, p.name, op.quantity, op.price
-     FROM order_parts op JOIN parts p ON p.id = op.part_id
+     FROM order_parts op JOIN parts p ON p.id = op.part_id AND p.tenant_id = op.tenant_id
      WHERE op.tenant_id = ? AND op.order_id = ?`,
     [tenant, id],
   );
@@ -76,11 +77,11 @@ async function listOrders(tenant: string, date?: string, status?: string) {
     `SELECT o.*, c.name as client_name, c.phone as client_phone,
             v.plate, v.brand as vehicle_brand, v.model as vehicle_model,
             m.name as mechanic_name,
-            (SELECT GROUP_CONCAT(s.name, ', ') FROM order_services os JOIN services s ON s.id = os.service_id WHERE os.order_id = o.id) as service_names
+            (SELECT GROUP_CONCAT(s.name, ', ') FROM order_services os JOIN services s ON s.id = os.service_id AND s.tenant_id = os.tenant_id WHERE os.order_id = o.id AND os.tenant_id = o.tenant_id) as service_names
      FROM orders o
-     LEFT JOIN clients c ON c.id = o.client_id
-     LEFT JOIN vehicles v ON v.id = o.vehicle_id
-     LEFT JOIN mechanics m ON m.id = o.mechanic_id
+     LEFT JOIN clients c ON c.id = o.client_id AND c.tenant_id = o.tenant_id
+     LEFT JOIN vehicles v ON v.id = o.vehicle_id AND v.tenant_id = o.tenant_id
+     LEFT JOIN mechanics m ON m.id = o.mechanic_id AND m.tenant_id = o.tenant_id
      WHERE ${where.join(" AND ")}
      ORDER BY o.scheduled_date DESC, o.start_time ASC`,
     params,
@@ -107,6 +108,17 @@ async function patchRow(
   return true;
 }
 
+/**
+ * Um id que veio do body só é gravado se a linha for deste tenant. Sem
+ * isso, o dono de uma oficina gravaria o mecânico (ou o cliente) de
+ * outra e depois leria o nome dele pelos JOINs.
+ */
+async function doTenant(table: "mechanics" | "clients", id: unknown, tenant: string): Promise<boolean> {
+  const n = Number(id);
+  if (!Number.isInteger(n) || n <= 0) return false;
+  return !!(await get(`SELECT id FROM ${table} WHERE id = ? AND tenant_id = ?`, [n, tenant]));
+}
+
 export function registerOwnerRoutes(app: Hono<Env>): void {
   app.get("/api/owner/resumo", async (c) => {
     const tenant = tenantId(c);
@@ -118,7 +130,7 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
       .reduce((acc, o) => acc + Number(o.total_price ?? 0), 0);
     const entregues = await query<{ forma_pagamento: string; total_price: number; comissao_valor: number; mechanic_name: string | null }>(
       `SELECT o.forma_pagamento, o.total_price, o.comissao_valor, m.name as mechanic_name
-       FROM orders o LEFT JOIN mechanics m ON m.id = o.mechanic_id
+       FROM orders o LEFT JOIN mechanics m ON m.id = o.mechanic_id AND m.tenant_id = o.tenant_id
        WHERE o.tenant_id = ? AND o.scheduled_date = ? AND o.status = 'entregue'`,
       [tenant, date],
     );
@@ -136,7 +148,7 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
     const date = c.req.query("data") || todayISO();
     const rows = await query<{ forma_pagamento: string; total_price: number; comissao_valor: number; mechanic_name: string | null }>(
       `SELECT o.forma_pagamento, o.total_price, o.comissao_valor, m.name as mechanic_name
-       FROM orders o LEFT JOIN mechanics m ON m.id = o.mechanic_id
+       FROM orders o LEFT JOIN mechanics m ON m.id = o.mechanic_id AND m.tenant_id = o.tenant_id
        WHERE o.tenant_id = ? AND o.scheduled_date = ? AND o.status = 'entregue'`,
       [tenant, date],
     );
@@ -161,7 +173,7 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
     const date = typeof body.data === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.data) ? body.data : todayISO();
     const rows = await query<{ forma_pagamento: string; total_price: number; comissao_valor: number; mechanic_name: string | null }>(
       `SELECT o.forma_pagamento, o.total_price, o.comissao_valor, m.name as mechanic_name
-       FROM orders o LEFT JOIN mechanics m ON m.id = o.mechanic_id
+       FROM orders o LEFT JOIN mechanics m ON m.id = o.mechanic_id AND m.tenant_id = o.tenant_id
        WHERE o.tenant_id = ? AND o.scheduled_date = ? AND o.status = 'entregue'`,
       [tenant, date],
     );
@@ -247,6 +259,17 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
     if (!canTransition(order.status, to)) {
       return c.json({ error: `Não dá para mudar de "${orderStatusLabel(order.status)}" para "${orderStatusLabel(to)}".` }, 400);
     }
+    // OS da agenda pública ainda não aceita: aceitar é abrir uma OS, então
+    // respeita o limite do plano como a OS criada no painel. Cancelar, não.
+    const pendente = to !== "cancelado" && await osPendente(tenant, id);
+    if (pendente) {
+      const liberado = await podeAbrirOs(tenant);
+      if (!liberado.ok) return c.json({ error: liberado.error }, liberado.status);
+    }
+    // Toda mudança é condicional ao status lido (`AND status = ?`): dois
+    // cliques ao mesmo tempo (cancelar duas vezes, por exemplo) mudam uma
+    // vez só, e o estoque das peças volta uma vez só.
+    const MUDOU = "Esta OS acabou de mudar em outro aparelho. Atualize a tela.";
     if (isCompletion(to)) {
       const forma = String(body.forma_pagamento ?? order.forma_pagamento ?? "");
       if (!isValidFormaPagamento(forma)) {
@@ -260,27 +283,32 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
         );
         comissao = (Number(order.total_price) * Number(mech?.comissao_percent ?? 0)) / 100;
       }
-      await run(
-        "UPDATE orders SET status = ?, forma_pagamento = ?, comissao_valor = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
-        [to, forma, comissao, id, tenant],
+      const r = await run(
+        "UPDATE orders SET status = ?, forma_pagamento = ?, comissao_valor = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ? AND status = ?",
+        [to, forma, comissao, id, tenant, order.status],
       );
+      if (Number(r.changes ?? 0) === 0) return c.json({ error: MUDOU }, 409);
     } else {
-      await run(
-        "UPDATE orders SET status = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
-        [to, id, tenant],
+      const r = await run(
+        "UPDATE orders SET status = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ? AND status = ?",
+        [to, id, tenant, order.status],
       );
+      if (Number(r.changes ?? 0) === 0) return c.json({ error: MUDOU }, 409);
       if (to === "cancelado") {
-        // Devolve ao estoque as peças da OS cancelada.
+        // Devolve ao estoque as peças da OS cancelada (soma no banco).
         const parts = await query<{ part_id: number; quantity: number }>(
           "SELECT part_id, quantity FROM order_parts WHERE tenant_id = ? AND order_id = ?",
           [tenant, id],
         );
         for (const p of parts) {
-          const row = await get<{ stock: number }>("SELECT stock FROM parts WHERE id = ? AND tenant_id = ?", [p.part_id, tenant]);
-          if (row) await run("UPDATE parts SET stock = ? WHERE id = ? AND tenant_id = ?", [applyStockReturn(row.stock, p.quantity), p.part_id, tenant]);
+          await run("UPDATE parts SET stock = stock + ? WHERE id = ? AND tenant_id = ?", [p.quantity, p.part_id, tenant]);
         }
       }
     }
+    // OS que veio da agenda pública entra na conta do mês quando o dono a
+    // aceita (qualquer status que não seja cancelar), uma vez só. A OS do
+    // próprio dono já contou ao nascer; a OS antiga, sem registro, não conta.
+    if (pendente) await aceitarOsPendente(tenant, id);
     const detail = await orderDetail(tenant, id);
     return c.json({ order: detail });
   });
@@ -290,6 +318,9 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
     const id = Number(c.req.param("id"));
     let body: Record<string, unknown>;
     try { body = await c.req.json(); } catch { return c.json({ error: "Dados inválidos. Tente de novo." }, 400); }
+    if (body.mechanic_id !== undefined && body.mechanic_id !== null && !(await doTenant("mechanics", body.mechanic_id, tenant))) {
+      return c.json({ error: "Mecânico não encontrado." }, 400);
+    }
     const ok = await patchRow("orders", id, tenant, body, ["mechanic_id", "notes"]);
     if (!ok) return c.json({ error: "Nada para atualizar." }, 400);
     return c.json({ order: await orderDetail(tenant, id) });
@@ -309,26 +340,34 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
       [partId, tenant],
     );
     if (!part) return c.json({ error: "Peça não encontrada." }, 404);
-    const nextStock = applyStockDecrement(part.stock, quantity);
-    if (nextStock === null) {
+    if (applyStockDecrement(part.stock, quantity) === null) {
       return c.json({ error: `Estoque insuficiente: só há ${part.stock} em estoque.` }, 409);
     }
-    await run("UPDATE parts SET stock = ? WHERE id = ? AND tenant_id = ?", [nextStock, partId, tenant]);
-    const existing = await get<{ id: number; quantity: number }>(
-      "SELECT id, quantity FROM order_parts WHERE tenant_id = ? AND order_id = ? AND part_id = ?",
-      [tenant, id, partId],
+    // Baixa condicional numa instrução só: dois pedidos ao mesmo tempo não
+    // deixam o estoque negativo.
+    const baixa = await get<{ stock: number }>(
+      "UPDATE parts SET stock = stock - ? WHERE id = ? AND tenant_id = ? AND stock >= ? RETURNING stock",
+      [quantity, partId, tenant, quantity],
     );
-    if (existing) {
-      await run("UPDATE order_parts SET quantity = ? WHERE id = ?", [existing.quantity + quantity, existing.id]);
-    } else {
+    if (!baixa) {
+      const agoraTem = await get<{ stock: number }>("SELECT stock FROM parts WHERE id = ? AND tenant_id = ?", [partId, tenant]);
+      return c.json({ error: `Estoque insuficiente: só há ${agoraTem?.stock ?? 0} em estoque.` }, 409);
+    }
+    const nova = await run(
+      `INSERT INTO order_parts (tenant_id, order_id, part_id, quantity, price)
+       SELECT ?, ?, ?, ?, ?
+       WHERE NOT EXISTS (SELECT 1 FROM order_parts WHERE tenant_id = ? AND order_id = ? AND part_id = ?)`,
+      [tenant, id, partId, quantity, part.price, tenant, id, partId],
+    );
+    if (Number(nova.changes ?? 0) === 0) {
       await run(
-        "INSERT INTO order_parts (tenant_id, order_id, part_id, quantity, price) VALUES (?, ?, ?, ?, ?)",
-        [tenant, id, partId, quantity, part.price],
+        "UPDATE order_parts SET quantity = quantity + ? WHERE tenant_id = ? AND order_id = ? AND part_id = ?",
+        [quantity, tenant, id, partId],
       );
     }
     await run(
-      "UPDATE orders SET total_price = ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
-      [Number(order.total_price) + part.price * quantity, id, tenant],
+      "UPDATE orders SET total_price = total_price + ?, updated_at = datetime('now') WHERE id = ? AND tenant_id = ?",
+      [part.price * quantity, id, tenant],
     );
     return c.json({ order: await orderDetail(tenant, id) });
   });
@@ -337,17 +376,19 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
     const tenant = tenantId(c);
     const id = Number(c.req.param("id"));
     const partId = Number(c.req.param("part_id"));
-    const row = await get<{ id: number; quantity: number; price: number }>(
-      "SELECT id, quantity, price FROM order_parts WHERE tenant_id = ? AND order_id = ? AND part_id = ?",
+    // Apaga primeiro (RETURNING): só quem apagou a linha devolve o estoque,
+    // então dois cliques ao mesmo tempo devolvem uma vez só.
+    const rows = await query<{ quantity: number; price: number }>(
+      "DELETE FROM order_parts WHERE tenant_id = ? AND order_id = ? AND part_id = ? RETURNING quantity, price",
       [tenant, id, partId],
     );
-    if (!row) return c.json({ error: "Peça não está nesta ordem." }, 404);
-    const order = await get<{ total_price: number }>("SELECT total_price FROM orders WHERE id = ? AND tenant_id = ?", [id, tenant]);
-    const part = await get<{ stock: number }>("SELECT stock FROM parts WHERE id = ? AND tenant_id = ?", [partId, tenant]);
-    if (part) await run("UPDATE parts SET stock = ? WHERE id = ? AND tenant_id = ?", [applyStockReturn(part.stock, row.quantity), partId, tenant]);
-    await run("DELETE FROM order_parts WHERE id = ?", [row.id]);
-    if (order) {
-      await run("UPDATE orders SET total_price = ? WHERE id = ? AND tenant_id = ?", [Math.max(0, Number(order.total_price) - row.price * row.quantity), id, tenant]);
+    if (rows.length === 0) return c.json({ error: "Peça não está nesta ordem." }, 404);
+    for (const row of rows) {
+      await run("UPDATE parts SET stock = stock + ? WHERE id = ? AND tenant_id = ?", [row.quantity, partId, tenant]);
+      await run(
+        "UPDATE orders SET total_price = MAX(0, total_price - ?) WHERE id = ? AND tenant_id = ?",
+        [row.price * row.quantity, id, tenant],
+      );
     }
     return c.json({ order: await orderDetail(tenant, id) });
   });
@@ -381,6 +422,7 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
       }
       if (r.path === "vehicles") {
         body.plate = String(body.plate ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+        if (!(await doTenant("clients", body.client_id, tenant))) return c.json({ error: "Cliente não encontrado." }, 400);
       }
       if (r.path === "clients" && typeof body.phone === "string") {
         body.phone = body.phone.trim();
@@ -406,6 +448,9 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
       try { body = await c.req.json(); } catch { return c.json({ error: "Dados inválidos. Tente de novo." }, 400); }
       if (r.path === "vehicles" && typeof body.plate === "string") {
         body.plate = body.plate.toUpperCase().replace(/[^A-Z0-9]/g, "");
+      }
+      if (r.path === "vehicles" && body.client_id !== undefined && !(await doTenant("clients", body.client_id, tenant))) {
+        return c.json({ error: "Cliente não encontrado." }, 400);
       }
       const ok = await patchRow(r.table, Number(c.req.param("id")), tenant, body, r.cols);
       if (!ok) return c.json({ error: "Nada para atualizar." }, 400);

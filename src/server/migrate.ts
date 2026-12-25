@@ -79,11 +79,18 @@ const CREATES = [
     PRIMARY KEY (tenant_id, order_id)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_uso_os_mes ON uso_os (tenant_id, mes)`,
+  `CREATE TABLE IF NOT EXISTS tentativas_login (
+    chave TEXT PRIMARY KEY,
+    tentativas INTEGER NOT NULL DEFAULT 0,
+    janela_inicio INTEGER NOT NULL DEFAULT 0,
+    bloqueado_ate INTEGER NOT NULL DEFAULT 0
+  )`,
 ];
 
 const ALTERS = [
   "ALTER TABLE mechanics ADD COLUMN updated_at TEXT",
   "ALTER TABLE services ADD COLUMN updated_at TEXT",
+  "ALTER TABLE tenants ADD COLUMN slug_trocado_em TEXT NOT NULL DEFAULT ''",
 ];
 
 let schemaReady = false;
@@ -102,7 +109,9 @@ export async function ensureSchema(): Promise<void> {
   let pronto = true;
   for (const sql of [...CREATES, ...ALTERS]) {
     try {
-      await db().exec(sql);
+      // O `exec` do D1 separa as instruções por quebra de linha: cada
+      // CREATE vai numa linha só, senão a tabela não nasce em produção.
+      await db().exec(sql.replace(/\s*\n\s*/g, " "));
     } catch (err) {
       if (jaAplicado(err)) continue;
       console.error("ensureSchema:", String((err as Error)?.message ?? err));
