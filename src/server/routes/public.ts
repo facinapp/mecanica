@@ -10,7 +10,7 @@
  *      "Qualquer mecânico": o horário vale se ALGUM mecânico livre existir.
  * POST /api/public/agendamentos    cria cliente + veículo (placa) + OS
  *      com status `agendado`; nome + telefone (com DDD) + placa
- *      obrigatórios. Limite de 10 por hora por IP em cada oficina. A OS
+ *      obrigatórios. Limite do núcleo (LIMITE_PUBLICO) por IP em cada oficina. A OS
  *      da agenda pública só entra na conta do grátis quando o dono a
  *      põe em andamento (ver lib/plano.ts): de fora, ninguém gasta a cota.
  *      Oficina que não existe responde 404 e nada é gravado.

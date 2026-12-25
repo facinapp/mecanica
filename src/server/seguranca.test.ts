@@ -601,22 +601,33 @@ async function agendarPublico(req: Req, slug: string, i: number, headers: Record
     telefone: `(81) 98888-${String(1000 + i)}`,
     placa: `PUB${i % 10}A${String(10 + i).slice(-2)}`,
     servico_ids: [servicos.body.servicos[0].id],
-    data: diaUtil(),
-    horario: `${String(8 + (i % 10)).padStart(2, "0")}:${i >= 10 ? "30" : "00"}`,
+    data: diaAberto(Math.floor(i / 10)),
+    horario: `${String(8 + (i % 10)).padStart(2, "0")}:00`,
   }), headers);
+}
+
+/** O n-ésimo dia aberto a partir de `diaUtil()` (pula o domingo). */
+function diaAberto(n: number): string {
+  let dia = diaUtil();
+  for (let k = 0; k < n; k++) {
+    dia = addDaysISO(dia, 1);
+    while (weekdayIndex(dia) === 0) dia = addDaysISO(dia, 1);
+  }
+  return dia;
 }
 
 test("A1: agenda pública tem limite por IP e não gasta a cota do grátis até o dono aceitar", async () => {
   const { req } = ctx();
   const a = await oficina(req);
   const ip = { "cf-connecting-ip": "198.51.100.7" };
-  for (let i = 0; i < 10; i++) {
+  // LIMITE_PUBLICO do núcleo: 30 por hora por IP em cada oficina.
+  for (let i = 0; i < 30; i++) {
     const r = await agendarPublico(req, a.slug, i, ip);
     assert.equal(r.res.status, 201, `${i}: ${r.text}`);
   }
-  const onze = await agendarPublico(req, a.slug, 10, ip);
-  assert.equal(onze.res.status, 429, onze.text);
-  const outroIp = await agendarPublico(req, a.slug, 11, { "cf-connecting-ip": "198.51.100.8" });
+  const passou = await agendarPublico(req, a.slug, 30, ip);
+  assert.equal(passou.res.status, 429, passou.text);
+  const outroIp = await agendarPublico(req, a.slug, 31, { "cf-connecting-ip": "198.51.100.8" });
   assert.equal(outroIp.res.status, 201, "o limite é por IP, não trava a oficina");
 
   const plano = await req("/api/owner/plano", undefined, a.auth);
