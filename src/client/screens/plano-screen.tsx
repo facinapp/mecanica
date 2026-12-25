@@ -22,6 +22,9 @@ export function PlanoScreen() {
   const [nome, setNome] = useState("");
   const [acessos, setAcessos] = useState<{ id: number; email: string; nome: string }[]>([]);
   const [remover, setRemover] = useState(0);
+  // Criar ou remover acesso pede a senha da conta principal (a do cadastro):
+  // um aparelho com a sessão aberta não basta para pôr ou tirar gente.
+  const [senhaDono, setSenhaDono] = useState("");
 
   function carregar() {
     setCarregando(true);
@@ -55,10 +58,11 @@ export function PlanoScreen() {
     setErro("");
     setOk("");
     try {
-      await api("POST", "/api/owner/acessos", { email, senha, nome });
+      await api("POST", "/api/owner/acessos", { email, senha, nome, senha_atual: senhaDono });
       setEmail("");
       setSenha("");
       setNome("");
+      setSenhaDono("");
       setOk("Acesso anotado. A pessoa entra com o e-mail e a senha.");
       carregar();
     } catch (err) {
@@ -71,9 +75,10 @@ export function PlanoScreen() {
     setOk("");
     try {
       // O segredo da oficina é renovado: quem saiu perde o acesso na hora.
-      const r = await api<{ token: string }>("DELETE", `/api/owner/acessos/${id}`);
+      const r = await api<{ token: string }>("DELETE", `/api/owner/acessos/${id}`, { senha_atual: senhaDono });
       setToken(r.token);
       setRemover(0);
+      setSenhaDono("");
       setOk("Acesso removido. Quem estava com ele precisa entrar de novo.");
       carregar();
     } catch (err) {
@@ -103,6 +108,11 @@ export function PlanoScreen() {
               : <button type="button" class="btn-secondary" onClick={() => setRemover(a.id)}>Remover</button>}
           </div>
         ))}
+        {remover !== 0 && (
+          <label style="display:block;margin-top:10px"><span class="label">Senha da conta principal</span>
+            <input class="field" type="password" autocomplete="current-password" value={senhaDono} onInput={(e) => setSenhaDono((e.target as HTMLInputElement).value)} />
+          </label>
+        )}
       </div>
 
 <AssinarThelinkpays estado={tlp} />
@@ -146,7 +156,8 @@ export function PlanoScreen() {
         <p class="lede">Quem entra vê a mesma oficina. O limite segue o plano registrado.</p>
         <label><span class="label">Nome</span><input class="field" value={nome} onInput={(e) => setNome((e.target as HTMLInputElement).value)} /></label>
         <label><span class="label">E-mail</span><input class="field" type="email" value={email} onInput={(e) => setEmail((e.target as HTMLInputElement).value)} /></label>
-        <label><span class="label">Senha</span><input class="field" type="password" value={senha} onInput={(e) => setSenha((e.target as HTMLInputElement).value)} /></label>
+        <label><span class="label">Senha</span><input class="field" type="password" autocomplete="new-password" value={senha} onInput={(e) => setSenha((e.target as HTMLInputElement).value)} /></label>
+        <label><span class="label">Sua senha (conta principal)</span><input class="field" type="password" autocomplete="current-password" value={senhaDono} onInput={(e) => setSenhaDono((e.target as HTMLInputElement).value)} /></label>
         <button class="btn-secondary" style="margin-top:12px" type="submit">Anotar acesso</button>
       </form>
     </div>

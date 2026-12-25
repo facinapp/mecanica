@@ -51,7 +51,7 @@ export function PinScreen(props: { onOk: () => void }) {
             />
           </label>
           <label>
-            <span class="label">Senha da conta</span>
+            <span class="label">Senha da conta principal</span>
             <input class="field" type="password" autocomplete="current-password" value={senha}
               onInput={(e) => setSenha((e.target as HTMLInputElement).value)} />
           </label>

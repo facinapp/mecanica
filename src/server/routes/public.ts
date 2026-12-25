@@ -64,6 +64,7 @@ async function oficinaExiste(tenant: string): Promise<boolean> {
 }
 
 const NAO_ENCONTRADA = "Não encontramos essa oficina.";
+const AGENDA_FECHADA = "A agenda online desta oficina não está aceitando pedidos agora. Fale com a oficina pelo WhatsApp ou telefone.";
 
 /**
  * slug na query escolhe a oficina da página pública. Sem slug, vale o
@@ -249,11 +250,16 @@ export function registerPublicRoutes(app: Hono<Env>): void {
       tenant = tenantId(c);
       if (!(await oficinaExiste(tenant))) return c.json({ error: NAO_ENCONTRADA }, 404);
     }
-    // Limite por IP em cada oficina (core/limite.ts, conta antes de gravar).
+    // Limite por IP em cada oficina (core/limite.ts), contado só depois de
+    // validar o pedido e conferir o horário (`antesDeGravar`): erro de
+    // formulário ou horário ocupado não gastam a vez de quem divide o IP.
     // Sem teto global por oficina: ele deixaria qualquer um de fora travar
     // a agenda de uma oficina.
-    const espera = await tentar([[`pub:${tenant}:${ipDoPedido(c)}`, LIMITE_PUBLICO]]);
-    if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
+    const chaveLimite = `pub:${tenant}:${ipDoPedido(c)}`;
+    const antesDeGravar = async () => {
+      const espera = await tentar([[chaveLimite, LIMITE_PUBLICO]]);
+      return espera > 0 ? { status: 429 as const, error: mensagemBloqueio(espera) } : null;
+    };
     const result = await createOrder(tenant, {
       nome: String(body.nome ?? ""),
       telefone: String(body.telefone ?? ""),
@@ -267,8 +273,11 @@ export function registerPublicRoutes(app: Hono<Env>): void {
       data: String(body.data ?? ""),
       horario: String(body.horario ?? ""),
       notes: typeof body.notes === "string" ? body.notes : undefined,
-    }, { publico: true });
+    }, { publico: true, antesDeGravar });
     if (!result.ok) {
+      // Oficina travada pelo plano: o cliente não precisa ler a regra do
+      // plano da oficina, só saber que a agenda online está fechada.
+      if (result.status === 403) return c.json({ error: AGENDA_FECHADA }, 403);
       // Conflito na agenda pública não diz quem está no horário (LGPD):
       // createOrder com `publico` troca o nome do cliente por "outro
       // agendamento", e aqui só volta o intervalo ocupado.

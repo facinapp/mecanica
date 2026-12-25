@@ -6,20 +6,27 @@
  *
  * Segurança (core/limite.ts e core/cripto.ts):
  *  - todo limite usa `tentar`, que conta a tentativa ANTES de conferir numa
- *    instrução só: rajada em paralelo não passa, e cada bloqueio seguido
- *    dobra (até 24 h), então o PIN não cai por força bruta lenta;
+ *    instrução só: rajada em paralelo não passa; login e PIN têm também um
+ *    teto por dia (`maxDia` do núcleo), que segura quem espera a janela
+ *    vencer entre as rodadas;
  *  - login por senha: limite por e-mail (`senha:<email>`) e por IP;
  *  - login por PIN: limite por oficina (`pin:<tenant>`) e por IP;
  *  - /recuperar: limite por e-mail, pela oficina do e-mail (o mesmo
  *    contador do PIN, para não virar um segundo caminho de força bruta)
  *    e por IP;
- *  - cadastro e ativação: limite de cadastros por IP (`comecar:<ip>`);
+ *  - cadastro e ativação: limite de cadastros por IP (`comecar:<ip>`); no
+ *    cadastro conta depois de validar o formulário;
  *  - senha e PIN em PBKDF2; hash antigo é refeito no login certo;
  *  - trocar ou recuperar a senha e criar ou trocar o PIN renovam o segredo
  *    do tenant (`renovarSegredo`): token antigo, até um roubado, deixa de
- *    valer. Criar ou trocar o PIN exige a senha atual, então um token
- *    roubado não planta um PIN para trocar a senha do dono depois;
- *  - PIN novo tem de 6 a 8 números (PIN antigo de 4 ainda entra);
+ *    valer. Criar ou trocar o PIN (e criar ou remover acesso, routes/plano.ts)
+ *    exige a senha da conta principal (lib/auth.ts `conferirSenhaAtual`),
+ *    então um token roubado não planta um PIN nem um acesso para trocar a
+ *    senha do dono depois; o erro de senha no painel conta em
+ *    `painel:<tenant>`, não trava o login do dono;
+ *  - PIN novo tem de 6 a 8 números (`isValidPinNovo`); o PIN antigo de 4
+ *    ainda entra até o dono trocar (o roteiro de produção zera o PIN das
+ *    oficinas com conta depois do deploy);
  *  - /ativar só cria a primeira conta da oficina piloto numa instalação
  *    nova (lib/auth.ts `podeAtivarPrimeiraConta`) e só com o segredo do
  *    suporte (`x-facin-suporte`): sem ele, o primeiro visitante viraria
@@ -30,12 +37,12 @@
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId, slugifyTenant, isValidTenantSlug } from "../lib/tenancy.ts";
-import { isValidPin, hashPin, verifyPin, hashLegado, generateJwtSecret } from "../core/cripto.ts";
+import { isValidPin, isValidPinNovo, hashPin, verifyPin, hashLegado, generateJwtSecret } from "../core/cripto.ts";
 import {
   LIMITE_CONTA, LIMITE_IP, LIMITE_CADASTRO, ipDoPedido, tentar,
   limparTentativas, mensagemBloqueio,
 } from "../core/limite.ts";
-import { issueOwnerToken, ownerHasPin, podeAtivarPrimeiraConta, renovarSegredo } from "../lib/auth.ts";
+import { conferirSenhaAtual, issueOwnerToken, ownerHasPin, podeAtivarPrimeiraConta, renovarSegredo } from "../lib/auth.ts";
 import { pedidoDoSuporte } from "../lib/suporte.ts";
 import { lerPlano } from "../lib/plano.ts";
 import { seedTenant } from "../seed.ts";
@@ -48,7 +55,9 @@ const SLUGS_RESERVADOS = new Set([
 ]);
 
 export function slugPermitido(slug: string): boolean {
-  return isValidTenantSlug(slug) && !SLUGS_RESERVADOS.has(slug);
+  // Sem `_`: a página pública (/p/<slug>, routes/public.ts) só abre letras,
+  // números e hífen; um endereço com sublinhado nasceria quebrado.
+  return isValidTenantSlug(slug) && /^[a-z0-9-]+$/.test(slug) && !SLUGS_RESERVADOS.has(slug);
 }
 
 /**
@@ -123,8 +132,6 @@ authRoutes.get("/api/auth/status", async (c) => {
 });
 
 authRoutes.post("/api/auth/cadastro", async (c) => {
-  const espera = await tentar([[`comecar:${ipDoPedido(c)}`, LIMITE_CADASTRO]]);
-  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const body = await c.req.json().catch(() => null) as {
     email?: string; senha?: string; nome?: string; slug?: string;
   } | null;
@@ -134,6 +141,13 @@ authRoutes.post("/api/auth/cadastro", async (c) => {
   if (!EMAIL_RE.test(email)) return c.json({ error: "E-mail inválido." }, 400);
   if (senha.length < 6) return c.json({ error: "A senha precisa de pelo menos 6 caracteres." }, 400);
   if (nome.length < 2) return c.json({ error: "Informe o nome da oficina." }, 400);
+  const slugPedido = String(body?.slug ?? "").trim().toLowerCase();
+  if (slugPedido && !slugPermitido(slugPedido)) return c.json({ error: "Esse endereço não serve. Use letras minúsculas, números e hífen." }, 400);
+  // O limite conta depois do formulário: erro de digitação não gasta a vez
+  // de quem divide o IP. Conta antes de consultar e-mail e endereço, para
+  // ninguém descobrir em massa quais e-mails têm conta.
+  const espera = await tentar([[`comecar:${ipDoPedido(c)}`, LIMITE_CADASTRO]]);
+  if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
   const dupe = await get<{ email: string }>("SELECT email FROM tenant_contas WHERE email = ?", [email]);
   if (dupe) return c.json({ error: "Este e-mail já tem conta." }, 409);
 
@@ -280,52 +294,25 @@ authRoutes.post("/api/auth/pin", async (c) => {
   return c.json({ ok: true, token, tenant, slug: oficina?.slug ?? "", nome: oficina?.nome || "Oficina", tem_pin: true });
 });
 
-/**
- * Confere a senha atual de uma conta desta oficina, com limite (o mesmo
- * contador do login daquele e-mail, e o do IP). Devolve a conta que bateu,
- * `null` se não bateu, ou os segundos de bloqueio.
- */
-async function conferirSenhaAtual(
-  c: Parameters<typeof ipDoPedido>[0],
-  tenant: string,
-  senha: string,
-): Promise<{ email: string } | null | number> {
-  const contas = await query<{ email: string; senha_hash: string }>(
-    "SELECT email, senha_hash FROM tenant_contas WHERE tenant_id = ? AND senha_hash != '' ORDER BY id ASC",
-    [tenant],
-  );
-  const regras: Array<[string, typeof LIMITE_CONTA]> = contas.map((ct) => [`senha:${ct.email}`, LIMITE_CONTA]);
-  regras.push([`ip:${ipDoPedido(c)}`, LIMITE_IP]);
-  const espera = await tentar(regras);
-  if (espera > 0) return espera;
-  for (const conta of contas) {
-    if (senha && await verifyPin(senha, conta.senha_hash)) {
-      await limparTentativas(`senha:${conta.email}`);
-      return { email: conta.email };
-    }
-  }
-  return null;
-}
-
-const PIN_NOVO_RE = /^\d{6,8}$/;
 const PIN_NOVO_MSG = "PIN inválido. Use de 6 a 8 números.";
 
 /**
  * Cria (primeira vez) ou troca o PIN. Rota do dono (token, ver index.ts),
- * e ainda exige a senha atual: quem só tem um token roubado não planta um
- * PIN para trocar a senha pelo /recuperar e trancar o dono do lado de fora.
+ * e ainda exige a senha atual DA CONTA PRINCIPAL (a do cadastro): quem só
+ * tem um token roubado, ou um acesso extra, não planta um PIN para trocar
+ * a senha pelo /recuperar e trancar o dono do lado de fora.
  * O segredo do tenant é renovado: tokens antigos param de valer.
  */
 async function gravarPin(c: Parameters<typeof ipDoPedido>[0] & { req: { json: () => Promise<unknown> } }, tenant: string, criar: boolean) {
   const body = await c.req.json().catch(() => null) as { pin?: string; senha_atual?: string } | null;
   const pin = String(body?.pin ?? "").trim();
-  if (!PIN_NOVO_RE.test(pin)) return { status: 400 as const, json: { error: PIN_NOVO_MSG } };
+  if (!isValidPinNovo(pin)) return { status: 400 as const, json: { error: PIN_NOVO_MSG } };
   const row = await get<{ pin_hash: string }>("SELECT pin_hash FROM owner_auth WHERE tenant_id = ?", [tenant]);
   if (!row) return { status: 401 as const, json: { error: "Não autorizado. Entre com a conta da oficina." } };
   if (criar && row.pin_hash) {
     return { status: 409 as const, json: { error: "O PIN desta oficina já foi criado. Para trocar, use Trocar PIN nos Ajustes." } };
   }
-  const conferida = await conferirSenhaAtual(c, tenant, String(body?.senha_atual ?? ""));
+  const conferida = await conferirSenhaAtual(c, tenant, String(body?.senha_atual ?? ""), { soPrincipal: true });
   if (typeof conferida === "number") return { status: 429 as const, json: { error: mensagemBloqueio(conferida) } };
   if (!conferida) return { status: 401 as const, json: { error: "A senha atual não confere." } };
   await run(
@@ -443,7 +430,22 @@ authRoutes.post("/api/owner/slug", async (c) => {
     ? await get("SELECT tenant_id FROM tenants WHERE slug = ? AND tenant_id != ?", [slug, tenant])
     : await slugOcupado(slug);
   if (ocupado) return c.json({ error: "Este endereço já está em uso." }, 409);
-  await run("UPDATE tenants SET slug = ?, slug_trocado_em = datetime('now') WHERE tenant_id = ?", [slug, tenant]);
+  // Condicional (`slug_trocado_em = ''`): duas trocas ao mesmo tempo, só a
+  // primeira vale (a outra não solta o endereço que a primeira pegou). O
+  // UNIQUE de `tenants.slug` segura duas oficinas pedindo o mesmo endereço.
+  let mudou = 0;
+  try {
+    const r = await run(
+      "UPDATE tenants SET slug = ?, slug_trocado_em = datetime('now') WHERE tenant_id = ? AND slug_trocado_em = ''",
+      [slug, tenant],
+    );
+    mudou = Number(r.changes ?? 0);
+  } catch {
+    return c.json({ error: "Este endereço já está em uso." }, 409);
+  }
+  if (mudou === 0) {
+    return c.json({ error: "O endereço já foi trocado uma vez. Para trocar de novo, fale com o suporte." }, 403);
+  }
   const token = await issueOwnerToken(tenant);
   return c.json({ ok: true, slug, tenant, token });
 });

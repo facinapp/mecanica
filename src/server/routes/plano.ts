@@ -16,7 +16,7 @@ import { hashPin } from "../core/cripto.ts";
 import { segredoConfere, segredoDoSuporte } from "../lib/suporte.ts";
 import { LIMITE_IP, ipDoPedido, mensagemBloqueio, tentar } from "../core/limite.ts";
 import { celulaCsv } from "../lib/csv.ts";
-import { renovarSegredo } from "../lib/auth.ts";
+import { conferirSenhaAtual, renovarSegredo } from "../lib/auth.ts";
 import { hojeOficina, mesOficina } from "../../shared/calendario.ts";
 import { confirmacaoDonoMessage, lembreteDonoMessage, primeiroNome, waMeLink } from "../../shared/mensagens.ts";
 import { PLANO_MECANICA, propostasDoPlano } from "../lib/plano-config.ts";
@@ -271,15 +271,23 @@ export function registerPlanoRoutes(app: Hono): void {
     });
   });
 
+  /**
+   * Novo acesso. Pede a senha da conta principal (`senha_atual`): um token
+   * roubado não cria uma conta com a senha do invasor para usá-la depois
+   * como "senha atual" (PIN, /recuperar) e tirar o dono.
+   */
   app.post("/api/owner/acessos", async (c) => {
     const tenant = tenantId(c);
-    const body = await c.req.json().catch(() => null) as { email?: string; senha?: string; nome?: string } | null;
+    const body = await c.req.json().catch(() => null) as { email?: string; senha?: string; nome?: string; senha_atual?: string } | null;
     const email = String(body?.email ?? "").trim().toLowerCase();
     const senha = String(body?.senha ?? "");
     const nome = String(body?.nome ?? "").trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return c.json({ error: "E-mail inválido." }, 400);
     if (senha.length < 6) return c.json({ error: "A senha precisa de pelo menos 6 caracteres." }, 400);
     if (nome.length < 2) return c.json({ error: "Informe o nome de quem vai entrar." }, 400);
+    const conferida = await conferirSenhaAtual(c as never, tenant, String(body?.senha_atual ?? ""), { soPrincipal: true });
+    if (typeof conferida === "number") return c.json({ error: mensagemBloqueio(conferida) }, 429);
+    if (!conferida) return c.json({ error: "Confirme com a senha da conta principal da oficina." }, 401);
     const vaga = await podeNovoAcesso(tenant);
     if (!vaga.ok) return c.json({ error: vaga.error }, 403);
     const dupe = await get("SELECT email FROM tenant_contas WHERE email = ?", [email]);
@@ -292,17 +300,21 @@ export function registerPlanoRoutes(app: Hono): void {
   });
 
   /**
-   * Remove um acesso (ex.: alguém que saiu da oficina). A última conta não
-   * sai. O segredo do tenant é renovado, então o token de quem saiu para
+   * Remove um acesso (ex.: alguém que saiu da oficina). Pede a senha da
+   * conta principal, e a conta principal não sai (nenhum acesso tira o
+   * dono). O segredo do tenant é renovado, então o token de quem saiu para
    * de valer na hora; quem removeu recebe um token novo.
    */
   app.delete("/api/owner/acessos/:id", async (c) => {
     const tenant = tenantId(c);
     const id = Number(c.req.param("id"));
+    const body = await c.req.json().catch(() => null) as { senha_atual?: string } | null;
     const conta = await get<{ id: number }>("SELECT id FROM tenant_contas WHERE id = ? AND tenant_id = ?", [id, tenant]);
     if (!conta) return c.json({ error: "Acesso não encontrado." }, 404);
-    const total = await get<{ n: number }>("SELECT COUNT(*) as n FROM tenant_contas WHERE tenant_id = ?", [tenant]);
-    if (Number(total?.n ?? 0) <= 1) return c.json({ error: "A oficina precisa de pelo menos um acesso." }, 409);
+    const conferida = await conferirSenhaAtual(c as never, tenant, String(body?.senha_atual ?? ""), { soPrincipal: true });
+    if (typeof conferida === "number") return c.json({ error: mensagemBloqueio(conferida) }, 429);
+    if (!conferida) return c.json({ error: "Confirme com a senha da conta principal da oficina." }, 401);
+    if (conferida.id === id) return c.json({ error: "A conta principal da oficina não sai. Para trocar de dono, fale com o suporte." }, 409);
     await run("DELETE FROM tenant_contas WHERE id = ? AND tenant_id = ?", [id, tenant]);
     const token = await renovarSegredo(tenant);
     return c.json({ ok: true, token });

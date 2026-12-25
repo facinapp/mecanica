@@ -19,8 +19,23 @@ import { addDaysISO, hojeOficina, weekdayIndex } from "../shared/calendario.ts";
 
 const SUPORTE = "segredo-do-suporte-teste";
 
-function ctx(extraEnv: Record<string, unknown> = {}) {
-  const { db, sqlite } = makeTestDb();
+/**
+ * `lento`: cada chamada ao banco espera uma volta do event loop, como o D1
+ * de verdade (rede). Sem isso o SQLite em memória responde na hora e dois
+ * pedidos em paralelo nunca se intercalam entre a leitura e a escrita.
+ */
+function ctx(extraEnv: Record<string, unknown> = {}, opts: { lento?: boolean } = {}) {
+  const base = makeTestDb();
+  const sqlite = base.sqlite;
+  const volta = () => new Promise<void>((r) => setImmediate(r));
+  const db: typeof base.db = opts.lento
+    ? {
+        all: async (sql, params) => { await volta(); return base.db.all(sql, params); },
+        get: async (sql, params) => { await volta(); return base.db.get(sql, params); },
+        run: async (sql, params) => { await volta(); return base.db.run(sql, params); },
+        exec: async (sql) => { await volta(); return base.db.exec(sql); },
+      } as typeof base.db
+    : base.db;
   const app = createApp();
   const env = { DB: db as never, FACIN_SUPORTE_TOKEN: SUPORTE, ...extraEnv };
   let ip = 1;
@@ -702,18 +717,18 @@ test("acessos: o dono remove um acesso e o token de quem saiu para de valer", as
   const { req } = ctx();
   const a = await oficina(req);
   await req(`/api/suporte/plano?tenant=${a.tenant}`, post({ acao: "pago" }), { "x-facin-suporte": SUPORTE });
-  const novo = await req("/api/owner/acessos", post({ email: `func-${a.tenant}@x.test`, senha: "senha123", nome: "Funcionário" }), a.auth);
+  const novo = await req("/api/owner/acessos", post({ email: `func-${a.tenant}@x.test`, senha: "senha123", nome: "Funcionário", senha_atual: "senha123" }), a.auth);
   assert.equal(novo.res.status, 201, novo.text);
   const login = await req("/api/auth/login", post({ email: `func-${a.tenant}@x.test`, senha: "senha123" }));
   const func = { authorization: `Bearer ${login.body.token}` };
   const lista = await req("/api/owner/acessos", undefined, a.auth);
   const alvo = lista.body.acessos.find((x: { email: string }) => x.email.startsWith("func-"));
-  const del = await req(`/api/owner/acessos/${alvo.id}`, { method: "DELETE" }, a.auth);
+  const del = await req(`/api/owner/acessos/${alvo.id}`, { method: "DELETE", body: JSON.stringify({ senha_atual: "senha123" }) }, a.auth);
   assert.equal(del.res.status, 200, del.text);
   assert.equal((await req("/api/owner/resumo", undefined, func)).res.status, 401);
   assert.equal((await req("/api/owner/resumo", undefined, { authorization: `Bearer ${del.body.token}` })).res.status, 200);
   const ultimo = lista.body.acessos.find((x: { email: string }) => x.email === a.email);
-  const sozinho = await req(`/api/owner/acessos/${ultimo.id}`, { method: "DELETE" }, { authorization: `Bearer ${del.body.token}` });
+  const sozinho = await req(`/api/owner/acessos/${ultimo.id}`, { method: "DELETE", body: JSON.stringify({ senha_atual: "senha123" }) }, { authorization: `Bearer ${del.body.token}` });
   assert.equal(sozinho.res.status, 409, "a última conta não sai");
 });
 
@@ -726,4 +741,224 @@ test("migração 005: cria a linha de tenants que falta para a oficina antiga, s
   for (const linha of sql.split("\n").filter((l) => l.startsWith("INSERT"))) sqlite.exec(linha);
   const linhas = sqlite.prepare("SELECT tenant_id, slug FROM tenants WHERE tenant_id IN ('oficina-antiga', 'so-conta') ORDER BY tenant_id").all();
   assert.deepEqual(linhas.map((l: any) => [l.tenant_id, l.slug]), [["oficina-antiga", "oficina-antiga"], ["so-conta", "so-conta"]]);
+});
+
+// ── Rodada 3 (segunda revisão independente) ─────────────────────────
+
+test("R3 limite público: erro de formulário e horário ocupado não gastam o limite do IP", async () => {
+  const { req } = ctx();
+  const a = await oficina(req);
+  const ip = { "cf-connecting-ip": "198.51.100.40" };
+  const servicos = await req(`/api/public/servicos?slug=${a.slug}`);
+  const base = { slug: a.slug, nome: "Cliente Real", telefone: "(81) 98888-4000", servico_ids: [servicos.body.servicos[0].id], data: diaUtil(), horario: "09:00" };
+  for (let i = 0; i < 35; i++) {
+    const r = await req("/api/public/agendamentos", post({ ...base, placa: "errada" }), ip);
+    assert.equal(r.res.status, 400, `${i}: ${r.text}`);
+  }
+  const mecanico = (await req(`/api/public/mecanicos?slug=${a.slug}`)).body.mecanicos[0].id;
+  const primeiro = await req("/api/public/agendamentos", post({ ...base, placa: "OCU1A00", mecanico_id: mecanico }), ip);
+  assert.equal(primeiro.res.status, 201, primeiro.text);
+  for (let i = 0; i < 35; i++) {
+    const r = await req("/api/public/agendamentos", post({ ...base, placa: `OCU1A${String(10 + i)}`, mecanico_id: mecanico }), ip);
+    assert.equal(r.res.status, 409, `${i}: ${r.text}`);
+  }
+  const certo = await req("/api/public/agendamentos", post({ ...base, placa: "CER1A23", horario: "11:00" }), ip);
+  assert.equal(certo.res.status, 201, "o cliente que errou o formulário ainda agenda");
+});
+
+test("R3 cadastro: formulário inválido não gasta o limite de cadastros do IP", async () => {
+  const { req } = ctx();
+  const ip = { "cf-connecting-ip": "203.0.113.50" };
+  for (let i = 0; i < 8; i++) {
+    const r = await req("/api/auth/cadastro", post({ email: "sem-arroba", senha: "senha123", nome: "Oficina" }), ip);
+    assert.equal(r.res.status, 400, r.text);
+  }
+  const ok = await req("/api/auth/cadastro", post({ email: "valido-r3@x.test", senha: "senha123", nome: "Oficina Válida" }), ip);
+  assert.equal(ok.res.status, 201, ok.text);
+});
+
+test("R3 N2: token roubado não cria acesso nem PIN, e nenhum acesso tira a conta principal", async () => {
+  const { req } = ctx();
+  const a = await oficina(req);
+  await req(`/api/suporte/plano?tenant=${a.tenant}`, post({ acao: "pago" }), { "x-facin-suporte": SUPORTE });
+  const atacante = { email: `atacante-${a.tenant}@x.test`, senha: "senhadoatacante", nome: "Atacante" };
+  const semSenha = await req("/api/owner/acessos", post(atacante), a.auth);
+  assert.equal(semSenha.res.status, 401, "criar acesso pede a senha da conta principal");
+  const errada = await req("/api/owner/acessos", post({ ...atacante, senha_atual: "chute123" }), a.auth);
+  assert.equal(errada.res.status, 401);
+
+  // Um acesso legítimo (criado pelo dono) não planta o PIN nem tira o dono.
+  const func = { email: `func-r3-${a.tenant}@x.test`, senha: "senhafunc1", nome: "Funcionário" };
+  const criado = await req("/api/owner/acessos", post({ ...func, senha_atual: "senha123" }), a.auth);
+  assert.equal(criado.res.status, 201, criado.text);
+  const login = await req("/api/auth/login", post({ email: func.email, senha: func.senha }));
+  const authFunc = { authorization: `Bearer ${login.body.token}` };
+  const pin = await req("/api/auth/pin/criar", post({ pin: "482611", senha_atual: func.senha }), authFunc);
+  assert.equal(pin.res.status, 401, "só a senha da conta principal cria o PIN");
+  const lista = await req("/api/owner/acessos", undefined, authFunc);
+  const dono = lista.body.acessos.find((x: { email: string }) => x.email === a.email);
+  const tirar = await req(`/api/owner/acessos/${dono.id}`, { method: "DELETE", body: JSON.stringify({ senha_atual: func.senha }) }, authFunc);
+  assert.equal(tirar.res.status, 401, tirar.text);
+  const tirarComSenhaDono = await req(`/api/owner/acessos/${dono.id}`, { method: "DELETE", body: JSON.stringify({ senha_atual: "senha123" }) }, authFunc);
+  assert.equal(tirarComSenhaDono.res.status, 409, "a conta principal não sai");
+  assert.equal((await req("/api/auth/login", post({ email: a.email, senha: "senha123" }))).res.status, 200);
+  // O acesso troca a própria senha.
+  const propria = await req("/api/auth/senha", post({ senha_atual: func.senha, senha_nova: "novafunc12" }), authFunc);
+  assert.equal(propria.res.status, 200, propria.text);
+});
+
+test("R3 N5: senha atual errada no painel não trava o login do dono", async () => {
+  const { req } = ctx();
+  const a = await oficina(req);
+  for (let i = 0; i < 8; i++) {
+    await req("/api/auth/senha", post({ senha_atual: `chute${i}xx`, senha_nova: "qualquer1" }), a.auth);
+  }
+  const login = await req("/api/auth/login", post({ email: a.email, senha: "senha123" }));
+  assert.equal(login.res.status, 200, login.text);
+});
+
+test("R3 PIN novo: de 6 a 8 números com isValidPinNovo; login aceita o antigo", async () => {
+  const { req } = ctx();
+  const a = await oficina(req);
+  assert.equal((await req("/api/auth/pin/criar", post({ pin: "123456789", senha_atual: "senha123" }), a.auth)).res.status, 400);
+  assert.equal((await req("/api/auth/pin/criar", post({ pin: "12345", senha_atual: "senha123" }), a.auth)).res.status, 400);
+  await criarPin(req, a.auth, "1234567");
+  assert.equal((await req("/api/auth/pin", post({ email: a.email, pin: "1234567" }))).res.status, 200);
+});
+
+test("R3 corrida: o mesmo horário do mesmo mecânico em paralelo vira uma OS só", async () => {
+  const { req, sqlite } = ctx({}, { lento: true });
+  const a = await oficina(req);
+  const servicos = await req(`/api/public/servicos?slug=${a.slug}`);
+  const mecanico = (await req(`/api/public/mecanicos?slug=${a.slug}`)).body.mecanicos[0].id;
+  const dia = diaUtil();
+  const rs = await Promise.all(Array.from({ length: 6 }, (_, i) => req("/api/public/agendamentos", post({
+    slug: a.slug, nome: `Paralelo ${i}`, telefone: `(81) 97777-10${10 + i}`, placa: `PAR${i}A1${i}`,
+    servico_ids: [servicos.body.servicos[0].id], mecanico_id: mecanico, data: dia, horario: "10:00",
+  }))));
+  assert.equal(rs.filter((r) => r.res.status === 201).length, 1, rs.map((r) => r.res.status).join(","));
+  assert.ok(rs.filter((r) => r.res.status !== 201).every((r) => r.res.status === 409));
+  const n = sqlite.prepare("SELECT COUNT(*) as n FROM orders WHERE tenant_id = ? AND mechanic_id = ? AND scheduled_date = ? AND status != 'cancelado'").get(a.tenant, mecanico, dia) as { n: number };
+  assert.equal(n.n, 1);
+  // "Qualquer mecânico": no máximo um por mecânico.
+  const qualquer = await Promise.all(Array.from({ length: 10 }, (_, i) => req("/api/public/agendamentos", post({
+    slug: a.slug, nome: `Qualquer ${i}`, telefone: `(81) 97777-20${10 + i}`, placa: `QQR${i}A2${i}`,
+    servico_ids: [servicos.body.servicos[0].id], data: dia, horario: "14:00",
+  }))));
+  const mecs = (await req(`/api/public/mecanicos?slug=${a.slug}`)).body.mecanicos.length;
+  assert.equal(qualquer.filter((r) => r.res.status === 201).length, mecs);
+  const dup = sqlite.prepare("SELECT mechanic_id, COUNT(*) as n FROM orders WHERE tenant_id = ? AND scheduled_date = ? AND start_time = '14:00' GROUP BY mechanic_id HAVING n > 1").all(a.tenant, dia);
+  assert.equal(dup.length, 0);
+});
+
+async function osComPeca(req: Req, a: Awaited<ReturnType<typeof oficina>>, placa: string) {
+  const servicos = await req(`/api/public/servicos?slug=${a.slug}`);
+  const os = await req("/api/orders", post({
+    nome: "Cliente Peça", telefone: "(81) 98888-5555", placa, servico_ids: [servicos.body.servicos[0].id], data: diaUtil(), horario: "08:00",
+  }), a.auth);
+  assert.equal(os.res.status, 201, os.text);
+  return Number(os.body.order.id);
+}
+
+test("R3 corrida: estoque não fica negativo nem volta em dobro com pedidos em paralelo", async () => {
+  const { req, sqlite } = ctx({}, { lento: true });
+  const a = await oficina(req);
+  await req(`/api/suporte/plano?tenant=${a.tenant}`, post({ acao: "pago" }), { "x-facin-suporte": SUPORTE });
+  const peca = sqlite.prepare("SELECT id, stock FROM parts WHERE tenant_id = ? AND sku = 'CD-440'").get(a.tenant) as { id: number; stock: number };
+  assert.equal(peca.stock, 4);
+  const id = await osComPeca(req, a, "EST1A11");
+  const adds = await Promise.all(Array.from({ length: 6 }, () => req(`/api/orders/${id}/pecas`, post({ part_id: peca.id, quantity: 1 }), a.auth)));
+  assert.equal(adds.filter((r) => r.res.status === 200).length, 4, adds.map((r) => r.res.status).join(","));
+  const estoque = () => (sqlite.prepare("SELECT stock FROM parts WHERE id = ?").get(peca.id) as { stock: number }).stock;
+  assert.equal(estoque(), 0);
+  const qtd = sqlite.prepare("SELECT quantity FROM order_parts WHERE order_id = ? AND part_id = ?").get(id, peca.id) as { quantity: number };
+  assert.equal(qtd.quantity, 4);
+  const total = sqlite.prepare("SELECT total_price FROM orders WHERE id = ?").get(id) as { total_price: number };
+  assert.equal(total.total_price, 180 + 4 * 220, "o total soma cada peça uma vez");
+
+  const dels = await Promise.all(Array.from({ length: 4 }, () => req(`/api/orders/${id}/pecas/${peca.id}`, { method: "DELETE" }, a.auth)));
+  assert.equal(dels.filter((r) => r.res.status === 200).length, 1);
+  assert.equal(estoque(), 4, "remover a peça devolve uma vez só");
+
+  const id2 = await osComPeca(req, a, "EST2A22");
+  assert.equal((await req(`/api/orders/${id2}/pecas`, post({ part_id: peca.id, quantity: 2 }), a.auth)).res.status, 200);
+  const cancels = await Promise.all(Array.from({ length: 5 }, () => req(`/api/orders/${id2}/status`, { method: "PATCH", body: JSON.stringify({ status: "cancelado" }) }, a.auth)));
+  assert.equal(cancels.filter((r) => r.res.status === 200).length, 1, cancels.map((r) => r.res.status).join(","));
+  assert.equal(estoque(), 4, "cancelar em paralelo devolve as peças uma vez");
+});
+
+test("R3 corrida: aceitar a OS pública em paralelo conta uma vez no mês", async () => {
+  const { req } = ctx({}, { lento: true });
+  const a = await oficina(req);
+  const r = await agendarPublico(req, a.slug, 1);
+  assert.equal(r.res.status, 201, r.text);
+  const id = r.body.order.id;
+  const rs = await Promise.all(Array.from({ length: 5 }, () => req(`/api/orders/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "em_execucao" }) }, a.auth)));
+  assert.equal(rs.filter((x) => x.res.status === 200).length, 1);
+  assert.equal((await req("/api/owner/plano", undefined, a.auth)).body.uso, 1);
+});
+
+test("R3 corrida: duas trocas de endereço em paralelo, só uma vale; o mesmo endereço não vai para duas oficinas", async () => {
+  const { req, sqlite } = ctx({}, { lento: true });
+  const a = await oficina(req);
+  const rs = await Promise.all(["corrida-um", "corrida-dois", "corrida-tres"].map((slug) => req("/api/owner/slug", post({ slug }), a.auth)));
+  assert.equal(rs.filter((r) => r.res.status === 200).length, 1, rs.map((r) => r.res.status).join(","));
+  const b = await oficina(req);
+  const c2 = await oficina(req);
+  const disputa = await Promise.all([req("/api/owner/slug", post({ slug: "disputado" }), b.auth), req("/api/owner/slug", post({ slug: "disputado" }), c2.auth)]);
+  assert.deepEqual(disputa.map((r) => r.res.status).sort(), [200, 409]);
+  const n = sqlite.prepare("SELECT COUNT(*) as n FROM tenants WHERE slug = 'disputado'").get() as { n: number };
+  assert.equal(n.n, 1);
+});
+
+test("R3 endereço antigo: depois da troca, o antigo dá 404 na agenda e continua reservado", async () => {
+  const { req, sqlite } = ctx();
+  const a = await oficina(req);
+  const antigo = a.slug;
+  assert.equal((await req("/api/owner/slug", post({ slug: "endereco-r3" }), a.auth)).res.status, 200);
+  assert.equal((await req(`/api/public/oficina/${antigo}`)).res.status, 404);
+  const antes = (sqlite.prepare("SELECT COUNT(*) as n FROM orders").get() as { n: number }).n;
+  const servicos = await req("/api/public/servicos?slug=endereco-r3");
+  const ag = await req("/api/public/agendamentos", post({
+    slug: antigo, nome: "Cliente", telefone: "(81) 98888-3333", placa: "ANT1A23",
+    servico_ids: [servicos.body.servicos[0].id], data: diaUtil(), horario: "09:00",
+  }));
+  assert.equal(ag.res.status, 404, ag.text);
+  assert.equal((sqlite.prepare("SELECT COUNT(*) as n FROM orders").get() as { n: number }).n, antes);
+  const cad = await req("/api/auth/cadastro", post({ email: "pega-antigo@x.test", senha: "senha123", nome: "Outra", slug: antigo }));
+  assert.equal(cad.res.status, 409);
+});
+
+test("R3 N6: no grátis no limite, aceitar OS pública respeita o plano; a agenda pública não mostra o texto do plano", async () => {
+  const { req, sqlite } = ctx();
+  const a = await oficina(req);
+  const r = await agendarPublico(req, a.slug, 2);
+  assert.equal(r.res.status, 201, r.text);
+  const mes = hojeOficina().slice(0, 7);
+  sqlite.prepare("INSERT INTO uso_mensal (tenant_id, mes, quantidade) VALUES (?, ?, 99) ON CONFLICT(tenant_id, mes) DO UPDATE SET quantidade = 99").run(a.tenant, mes);
+  sqlite.prepare("INSERT INTO tenant_plano (tenant_id, carencia_inicio, carencia_ate, carencia_mes) VALUES (?, '2000-01-01T00:00:00.000Z', '2000-01-04T00:00:00.000Z', ?) ON CONFLICT(tenant_id) DO UPDATE SET carencia_ate = '2000-01-04T00:00:00.000Z', carencia_mes = excluded.carencia_mes").run(a.tenant, mes);
+  const aceita = await req(`/api/orders/${r.body.order.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "em_execucao" }) }, a.auth);
+  assert.equal(aceita.res.status, 403, aceita.text);
+  const cancela = await req(`/api/orders/${r.body.order.id}/status`, { method: "PATCH", body: JSON.stringify({ status: "cancelado" }) }, a.auth);
+  assert.equal(cancela.res.status, 200, "cancelar continua livre");
+  const pub = await agendarPublico(req, a.slug, 4);
+  assert.equal(pub.res.status, 403);
+  assert.doesNotMatch(pub.body.error, /plano|grátis|limite|\bOS\b/i);
+});
+
+test("R3 N7: endereço com sublinhado é recusado no cadastro (a página pública não abriria)", async () => {
+  const { req } = ctx();
+  const r = await req("/api/auth/cadastro", post({ email: "sub@x.test", senha: "senha123", nome: "Sub", slug: "minha_oficina" }));
+  assert.equal(r.res.status, 400, r.text);
+});
+
+test("R3 N11: OS antiga, sem registro de uso, não passa a contar quando o dono muda o status", async () => {
+  const { req, sqlite } = ctx();
+  const a = await oficina(req);
+  const id = await osComPeca(req, a, "ANT2A34");
+  sqlite.prepare("DELETE FROM uso_os WHERE tenant_id = ?").run(a.tenant);
+  sqlite.prepare("DELETE FROM uso_mensal WHERE tenant_id = ?").run(a.tenant);
+  const r = await req(`/api/orders/${id}/status`, { method: "PATCH", body: JSON.stringify({ status: "em_execucao" }) }, a.auth);
+  assert.equal(r.res.status, 200, r.text);
+  assert.equal((await req("/api/owner/plano", undefined, a.auth)).body.uso, 0);
 });

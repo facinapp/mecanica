@@ -5,13 +5,15 @@
  * credencial. Não existe modo aberto, Cloudflare Access nem PIN global por
  * variável de ambiente.
  */
-import { get, run } from "../db.ts";
+import { get, query, run } from "../db.ts";
 import {
   generateJwtSecret,
   signOwnerToken,
   verifyOwnerToken,
+  verifyPin,
   isValidPin,
 } from "../core/cripto.ts";
+import { LIMITE_CONTA, LIMITE_IP, ipDoPedido, limparTentativas, tentar } from "../core/limite.ts";
 import { DEFAULT_TENANT } from "./tenancy.ts";
 
 export interface OwnerClaims {
@@ -136,4 +138,51 @@ export async function renovarSegredo(tenant: string): Promise<string> {
 export async function issueOwnerToken(tenant: string): Promise<string> {
   const secret = await ensureOwnerAuthRow(tenant);
   return signOwnerToken(secret, tenant, 24 * 60 * 60);
+}
+
+/**
+ * Confere a senha atual dentro do painel (trocar senha, criar ou trocar o
+ * PIN, criar ou remover acesso). Devolve a conta que bateu, `null` se não
+ * bateu, ou os segundos de bloqueio.
+ *
+ * - `soPrincipal`: só vale a senha da conta principal (a primeira, a do
+ *   cadastro). Um token roubado não cria um acesso com a senha do invasor
+ *   para depois usá-la como "senha atual" e tomar a oficina.
+ * - O limite usa uma chave do painel (`painel:<tenant>`) e a do IP, e não
+ *   a do login (`senha:<email>`): quem tem um token, mesmo roubado, não
+ *   trava o login do dono errando a senha aqui.
+ */
+export async function conferirSenhaAtual(
+  c: Parameters<typeof ipDoPedido>[0],
+  tenant: string,
+  senha: string,
+  opts: { soPrincipal?: boolean } = {},
+): Promise<{ id: number; email: string } | null | number> {
+  const chave = `painel:${tenant}`;
+  const espera = await tentar([[chave, LIMITE_CONTA], [`ip:${ipDoPedido(c)}`, LIMITE_IP]]);
+  if (espera > 0) return espera;
+  if (!senha) return null;
+  const contas = opts.soPrincipal
+    ? [await contaPrincipal(tenant)].filter((x): x is ContaSenha => !!x)
+    : await query<ContaSenha>(
+      "SELECT id, email, senha_hash FROM tenant_contas WHERE tenant_id = ? ORDER BY id ASC",
+      [tenant],
+    );
+  for (const conta of contas) {
+    if (conta.senha_hash && await verifyPin(senha, conta.senha_hash)) {
+      await limparTentativas(chave);
+      return { id: conta.id, email: conta.email };
+    }
+  }
+  return null;
+}
+
+interface ContaSenha { id: number; email: string; senha_hash: string }
+
+/** A conta principal da oficina: a primeira criada (a do cadastro). */
+export async function contaPrincipal(tenant: string): Promise<ContaSenha | null> {
+  return get<ContaSenha>(
+    "SELECT id, email, senha_hash FROM tenant_contas WHERE tenant_id = ? ORDER BY id ASC LIMIT 1",
+    [tenant],
+  );
 }

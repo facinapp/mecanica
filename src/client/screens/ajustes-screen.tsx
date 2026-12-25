@@ -132,7 +132,7 @@ export function AjustesScreen(props: { sessao: Sessao; onSessao: (s: Sessao) => 
       </form>
       <form onSubmit={trocarPin} class="card" style="margin-top:16px">
         <p style="margin:0;font-weight:700">Trocar o PIN</p>
-        <p class="lede">De 6 a 8 números. Pede a senha atual.</p>
+        <p class="lede">De 6 a 8 números. Pede a senha da conta principal (a do cadastro).</p>
         <Campo label="Senha atual" value={senhaPin} onInput={setSenhaPin} type="password" />
         <Campo label="PIN novo" value={pinNovo} onInput={(v) => setPinNovo(v.replace(/\D/g, "").slice(0, 8))} inputMode="numeric" />
         <button class="btn-secondary" style="margin-top:12px" type="submit">Trocar PIN</button>
