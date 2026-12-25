@@ -38,10 +38,14 @@ function isPastDate(dateISO: string, now: Date): boolean {
   return dateISO < hojeOficina(now);
 }
 
-async function busyForMechanic(mechanicId: number, date: string, tenant: string): Promise<Busy[]> {
+/**
+ * Horários ocupados do mecânico. Na agenda pública (`anonimo`), o rótulo
+ * nunca traz o nome de outro cliente: quem agenda vê só "outro agendamento".
+ */
+async function busyForMechanic(mechanicId: number, date: string, tenant: string, anonimo: boolean): Promise<Busy[]> {
   const rows = await query<{ start_time: string; end_time: string; client_name: string | null }>(
     `SELECT o.start_time, o.end_time, c.name as client_name
-     FROM orders o LEFT JOIN clients c ON c.id = o.client_id
+     FROM orders o LEFT JOIN clients c ON c.id = o.client_id AND c.tenant_id = o.tenant_id
      WHERE o.tenant_id = ? AND o.mechanic_id = ? AND o.scheduled_date = ? AND o.status != 'cancelado'`,
     [tenant, mechanicId, date],
   );
@@ -49,11 +53,16 @@ async function busyForMechanic(mechanicId: number, date: string, tenant: string)
     kind: "order",
     start_time: r.start_time,
     end_time: r.end_time,
-    label: r.client_name || "outro agendamento",
+    label: (!anonimo && r.client_name) || "outro agendamento",
   }));
 }
 
-export async function createOrder(tenant: string, input: CreateOrderInput): Promise<CreateOrderResult> {
+export async function createOrder(
+  tenant: string,
+  input: CreateOrderInput,
+  opts: { publico?: boolean } = {},
+): Promise<CreateOrderResult> {
+  const anonimo = opts.publico === true;
   const nome = (input.nome ?? "").trim();
   if (nome.length < 2) return { ok: false, status: 400, error: "Informe o nome completo." };
   if (!isValidPhoneBR(input.telefone ?? "")) {
@@ -112,13 +121,13 @@ export async function createOrder(tenant: string, input: CreateOrderInput): Prom
   if (input.mecanico_id) {
     mechanic = mechanics.find((m) => m.id === input.mecanico_id) ?? null;
     if (!mechanic) return { ok: false, status: 400, error: "Mecânico não encontrado." };
-    const conflicts = findConflicts(input.horario, endTime, await busyForMechanic(mechanic.id, input.data, tenant));
+    const conflicts = findConflicts(input.horario, endTime, await busyForMechanic(mechanic.id, input.data, tenant, anonimo));
     if (conflicts.length > 0) {
       return { ok: false, status: 409, error: describeConflicts(mechanic.name, conflicts), conflicts };
     }
   } else {
     for (const m of mechanics) {
-      const conflicts = findConflicts(input.horario, endTime, await busyForMechanic(m.id, input.data, tenant));
+      const conflicts = findConflicts(input.horario, endTime, await busyForMechanic(m.id, input.data, tenant, anonimo));
       if (conflicts.length === 0) { mechanic = m; break; }
     }
     if (!mechanic) {

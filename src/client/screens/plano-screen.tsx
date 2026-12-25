@@ -4,12 +4,9 @@ import { Erro, Esqueleto, Titulo } from "../ui.tsx";
 import { FaixaPlano } from "../components/faixa-plano.tsx";
 import { AssinarThelinkpays, useThelinkpays } from "../components/assinar-thelinkpays.tsx";
 
+// O plano pago vem da assinatura no thelinkpays ou do suporte. O dono só
+// pode voltar o registro para o grátis.
 const ACOES: { id: string; rotulo: string; confirma: string }[] = [
-  { id: "pago", rotulo: "Registrar plano pago", confirma: "Anotar o plano pago? Não há cobrança." },
-  { id: "equipe", rotulo: "Registrar oficina equipe", confirma: "Anotar a oficina equipe? Não há cobrança." },
-  { id: "avulso", rotulo: "Registrar mês avulso", confirma: "Anotar 30 dias do plano pago? Não há cobrança." },
-  { id: "anual", rotulo: "Registrar anual", confirma: "Anotar 12 meses do plano pago? Não há cobrança." },
-  { id: "extra", rotulo: "Anotar acesso extra", confirma: "Anotar mais um acesso? Não há cobrança." },
   { id: "gratis", rotulo: "Voltar ao grátis", confirma: "Voltar o registro para o grátis?" },
 ];
 
@@ -96,6 +93,7 @@ export function PlanoScreen() {
       </div>
 
       <h2 class="titulo" style="font-size:1.25rem;margin-top:22px">Registro manual</h2>
+      <p class="lede">O plano pago é ativado pela assinatura ou pelo suporte do facin. Aqui dá só para voltar ao grátis.</p>
       <div class="stack">
         {ACOES.map((a) => (
           <div key={a.id}>

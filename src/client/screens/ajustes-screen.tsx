@@ -78,8 +78,11 @@ export function AjustesScreen(props: { sessao: Sessao; onSessao: (s: Sessao) => 
         <Campo label="Telefone" value={cfg.telefone} onInput={(v) => setCfg({ ...cfg, telefone: v })} inputMode="tel" />
         <Campo label="WhatsApp" value={cfg.whatsapp} onInput={(v) => setCfg({ ...cfg, whatsapp: v })} inputMode="tel" />
         <Campo label="E-mail do controlador (LGPD)" value={cfg.email_controlador} onInput={(v) => setCfg({ ...cfg, email_controlador: v })} inputMode="email" />
-        <Campo label="Chave Pix" value={cfg.pix_chave} onInput={(v) => setCfg({ ...cfg, pix_chave: v })} />
+        <Campo label="Chave Pix" value={cfg.pix_chave} onInput={(v) => setCfg({ ...cfg, pix_chave: v })} placeholder="CPF, CNPJ, +55 celular, e-mail ou chave aleatória" />
+        <Campo label="Nome no Pix" value={cfg.pix_nome} onInput={(v) => setCfg({ ...cfg, pix_nome: v })} placeholder="Como aparece no app do banco" />
+        <Campo label="Cidade no Pix" value={cfg.pix_cidade} onInput={(v) => setCfg({ ...cfg, pix_cidade: v })} />
         <Campo label="Endereço da página" value={slug} onInput={setSlug} placeholder="minha-oficina" />
+        <p class="lede" style="margin:0">O endereço da página pode ser trocado uma vez, antes do plano pago. Depois, pelo suporte.</p>
         {slug && <a href={`/p/${slug}`} style="color:#12663D;font-weight:650">Ver página pública</a>}
         <p style="margin:8px 0 0;font-weight:700">Expediente</p>
         {DIAS.map((nome, i) => {

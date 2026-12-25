@@ -13,13 +13,15 @@
  *      obrigatórios.
  *
  * Preço nunca é inventado: vem do cadastro do serviço feito pelo dono.
- * Pix só aparece com `FACIN_PIX_CHAVE` configurada; WhatsApp só aparece
- * com `FACIN_WHATSAPP` (número da oficina) configurado.
+ * Pix, WhatsApp e nome vêm das configurações de CADA oficina. As variáveis
+ * do Worker (FACIN_PIX_*, FACIN_WHATSAPP, FACIN_SHOP_NAME) só valem para o
+ * tenant piloto `default`: uma oficina sem Pix cadastrado não recebe o Pix
+ * de outra.
  */
 import { Hono } from "hono";
 import { get, query } from "../db.ts";
 import { type Busy } from "../scheduling.ts";
-import { tenantId } from "../lib/tenancy.ts";
+import { tenantId, DEFAULT_TENANT } from "../lib/tenancy.ts";
 import { buildPixPayload } from "../core/pix.ts";
 import { buildWhatsAppLink, confirmMessage } from "../lib/whatsapp.ts";
 import { digitsOnly } from "../../shared/format.ts";
@@ -40,14 +42,6 @@ type Env = {
     FACIN_WHATSAPP?: string;
   };
 };
-
-function shopName(c: { env?: Record<string, unknown> }): string {
-  return (c.env?.FACIN_SHOP_NAME as string) || "Oficina";
-}
-
-function shopWhatsApp(c: { env?: Record<string, unknown> }): string {
-  return digitsOnly((c.env?.FACIN_WHATSAPP as string) || "");
-}
 
 function isPastDate(dateISO: string, now = agora()): boolean {
   return dateISO < hojeOficina(now);
@@ -79,12 +73,21 @@ function whatsappLink(numero: string): string {
 
 async function fichaOficina(tenant: string, env?: Record<string, unknown>) {
   const settings = await getSettings(tenant);
-  const nomeEnv = (env?.FACIN_SHOP_NAME as string) || "";
-  const waEnv = digitsOnly((env?.FACIN_WHATSAPP as string) || "");
-  const pixEnv = (env?.FACIN_PIX_CHAVE as string) || "";
-  if (!settings.nome && nomeEnv) settings.nome = nomeEnv;
-  if (!settings.whatsapp && waEnv) settings.whatsapp = waEnv;
-  if (!settings.pix_chave && pixEnv) settings.pix_chave = pixEnv;
+  // Variáveis do Worker só completam o tenant piloto. Qualquer outra
+  // oficina usa apenas o que cadastrou em Ajustes.
+  const doPiloto = tenant === DEFAULT_TENANT;
+  const nomeEnv = doPiloto ? (env?.FACIN_SHOP_NAME as string) || "" : "";
+  if (doPiloto) {
+    const waEnv = digitsOnly((env?.FACIN_WHATSAPP as string) || "");
+    const pixEnv = (env?.FACIN_PIX_CHAVE as string) || "";
+    if (!settings.nome && nomeEnv) settings.nome = nomeEnv;
+    if (!settings.whatsapp && waEnv) settings.whatsapp = waEnv;
+    if (!settings.pix_chave && pixEnv) {
+      settings.pix_chave = pixEnv;
+      settings.pix_nome = settings.pix_nome || (env?.FACIN_PIX_NOME as string) || "";
+      settings.pix_cidade = settings.pix_cidade || (env?.FACIN_PIX_CIDADE as string) || "";
+    }
+  }
   const slugRow = await get<{ slug: string; nome: string }>("SELECT slug, nome FROM tenants WHERE tenant_id = ?", [tenant]);
   const servicos = await query(
     "SELECT id, name, description, duration, price, category FROM services WHERE tenant_id = ? AND active = 1 ORDER BY id ASC",
@@ -192,9 +195,10 @@ export function registerPublicRoutes(app: Hono<Env>): void {
 
     const busy: Busy[][] = [];
     for (const m of targets) {
-      const rows = await query<{ start_time: string; end_time: string; client_name: string | null }>(
-        `SELECT o.start_time, o.end_time, cl.name as client_name
-         FROM orders o LEFT JOIN clients cl ON cl.id = o.client_id AND cl.tenant_id = o.tenant_id
+      // Rota pública: só o horário ocupado, nunca o nome de outro cliente.
+      const rows = await query<{ start_time: string; end_time: string }>(
+        `SELECT o.start_time, o.end_time
+         FROM orders o
          WHERE o.tenant_id = ? AND o.mechanic_id = ? AND o.scheduled_date = ? AND o.status != 'cancelado'`,
         [tenant, m.id, date],
       );
@@ -202,7 +206,7 @@ export function registerPublicRoutes(app: Hono<Env>): void {
         kind: "order",
         start_time: String(r.start_time).slice(0, 5),
         end_time: String(r.end_time).slice(0, 5),
-        label: r.client_name || "outro agendamento",
+        label: "outro agendamento",
       })));
     }
 
@@ -239,13 +243,17 @@ export function registerPublicRoutes(app: Hono<Env>): void {
       data: String(body.data ?? ""),
       horario: String(body.horario ?? ""),
       notes: typeof body.notes === "string" ? body.notes : undefined,
-    });
+    }, { publico: true });
     if (!result.ok) {
-      return c.json({ error: result.error, conflicts: result.conflicts ?? [] }, result.status);
+      // Conflito na agenda pública não diz quem está no horário (LGPD):
+      // createOrder com `publico` troca o nome do cliente por "outro
+      // agendamento", e aqui só volta o intervalo ocupado.
+      const conflicts = (result.conflicts ?? []).map((b) => ({ start_time: b.start_time, end_time: b.end_time }));
+      return c.json({ error: result.error, conflicts }, result.status);
     }
     const order = result.order as Record<string, unknown>;
     const services = await query<{ name: string }>(
-      `SELECT s.name FROM order_services os JOIN services s ON s.id = os.service_id
+      `SELECT s.name FROM order_services os JOIN services s ON s.id = os.service_id AND s.tenant_id = os.tenant_id
        WHERE os.tenant_id = ? AND os.order_id = ?`,
       [tenant, order.id],
     );
@@ -257,14 +265,14 @@ export function registerPublicRoutes(app: Hono<Env>): void {
     const pix = pixChave
       ? buildPixPayload({
           chave: pixChave,
-          nome: cfg.pix_nome || cfg.nome || shopName(c),
-          cidade: cfg.pix_cidade || (c.env?.FACIN_PIX_CIDADE as string) || undefined,
+          nome: cfg.pix_nome || ficha.nome,
+          cidade: cfg.pix_cidade || undefined,
           valor: Number(order.total_price ?? 0),
           txid: String(order.identifier ?? "FACIN"),
         })
       : null;
 
-    const wa = digitsOnly(cfg.whatsapp || cfg.telefone) || shopWhatsApp(c);
+    const wa = digitsOnly(cfg.whatsapp || cfg.telefone);
     const whatsapp = wa
       ? buildWhatsAppLink(
           wa,
@@ -279,6 +287,6 @@ export function registerPublicRoutes(app: Hono<Env>): void {
         )
       : "";
 
-    return c.json({ order, pix, whatsapp, shop: ficha.nome || shopName(c) }, 201);
+    return c.json({ order, pix, whatsapp, shop: ficha.nome }, 201);
   });
 }

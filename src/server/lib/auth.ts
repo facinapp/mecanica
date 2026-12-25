@@ -1,7 +1,9 @@
 /**
- * Conta do dono. O Cloudflare Access protege as páginas /painel*.
- * Quem autoriza as APIs é o token desta conta (e-mail/senha ou PIN).
- * Sem token, 401. Token de outro tenant, 401. O painel nunca abre sem credencial.
+ * Conta do dono. Quem autoriza as APIs é o token desta conta (e-mail/senha
+ * ou PIN), assinado com o segredo do tenant guardado em `owner_auth`.
+ * Sem token, 401. Token de outro tenant, 401. O painel nunca abre sem
+ * credencial. Não existe modo aberto, Cloudflare Access nem PIN global por
+ * variável de ambiente.
  */
 import { get, run } from "../db.ts";
 import {
@@ -10,6 +12,7 @@ import {
   verifyOwnerToken,
   isValidPin,
 } from "../core/cripto.ts";
+import { DEFAULT_TENANT } from "./tenancy.ts";
 
 export interface OwnerClaims {
   tenant: string;
@@ -50,10 +53,32 @@ export async function ownerHasPin(tenant: string): Promise<boolean> {
   return !!row && row.pin_hash !== "";
 }
 
-export function accessConfigured(c: { env?: Record<string, unknown> }): boolean {
-  const team = c.env?.CF_ACCESS_TEAM_DOMAIN;
-  const aud = c.env?.CF_ACCESS_AUD;
-  return typeof team === "string" && team.length > 0 && typeof aud === "string" && aud.length > 0;
+/**
+ * Primeira conta da oficina piloto (`default`), só numa instalação nova:
+ * nenhuma conta e nenhum segredo de dono em todo o banco. Oficinas de
+ * verdade nascem em /api/auth/cadastro, já com conta. Assim /api/auth/ativar
+ * nunca cria conta num tenant que já tem dono, nem "reserva" um slug que
+ * ainda não existe (quem cadastrasse esse slug depois herdaria a conta).
+ */
+export async function podeAtivarPrimeiraConta(tenant: string): Promise<boolean> {
+  if (tenant !== DEFAULT_TENANT) return false;
+  const contas = await get<{ n: number }>("SELECT COUNT(*) as n FROM tenant_contas").catch(() => null);
+  const donos = await get<{ n: number }>("SELECT COUNT(*) as n FROM owner_auth").catch(() => null);
+  return Number(contas?.n ?? 1) === 0 && Number(donos?.n ?? 1) === 0;
+}
+
+/** Só lê o claim `tenant` para achar o segredo; a assinatura é conferida depois. */
+function tenantDoToken(token: string): string | null {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return null;
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const json = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+    const data = JSON.parse(json) as { tenant?: unknown };
+    return typeof data.tenant === "string" ? data.tenant : null;
+  } catch {
+    return null;
+  }
 }
 
 function explicitRequestTenant(c: {
@@ -66,18 +91,6 @@ function explicitRequestTenant(c: {
   const fromHeader = c.req?.header?.("x-facin-tenant");
   if (typeof fromHeader === "string" && TENANT_RE.test(fromHeader)) return fromHeader;
   return null;
-}
-
-/** Só lê o claim `tenant` para achar o segredo; a assinatura é conferida depois. */
-function tenantDoToken(token: string): { tenant?: string } | null {
-  try {
-    const parts = token.split(".");
-    if (parts.length !== 3) return null;
-    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-    return JSON.parse(atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4))) as { tenant?: string };
-  } catch {
-    return null;
-  }
 }
 
 type Ctx = {
@@ -94,16 +107,16 @@ export async function requireOwner(c: Ctx): Promise<OwnerClaims | null> {
   const auth = c.req?.header?.("authorization") ?? "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
   if (!token) return null;
-  const payload = tenantDoToken(token);
-  if (!payload?.tenant || !TENANT_RE.test(payload.tenant)) return null;
+  const tokenTenant = tenantDoToken(token);
+  if (!tokenTenant || !TENANT_RE.test(tokenTenant)) return null;
   const explicit = explicitRequestTenant(c);
-  if (explicit && explicit !== payload.tenant) return null;
-  const row = await getOwnerAuth(payload.tenant);
+  if (explicit && explicit !== tokenTenant) return null;
+  const row = await getOwnerAuth(tokenTenant);
   if (!row?.jwt_secret) return null;
-  const valid = await verifyOwnerToken(token, row.jwt_secret, payload.tenant);
+  const valid = await verifyOwnerToken(token, row.jwt_secret, tokenTenant);
   if (!valid) return null;
-  try { c.set?.("tenantId", payload.tenant); } catch { /* contexto sem Variables */ }
-  return { tenant: payload.tenant };
+  try { c.set?.("tenantId", tokenTenant); } catch { /* contexto sem Variables */ }
+  return { tenant: tokenTenant };
 }
 
 export async function issueOwnerToken(tenant: string): Promise<string> {

@@ -4,7 +4,6 @@ import { ensureSeeded } from "./seed.ts";
 import { ensureSchema } from "./migrate.ts";
 import { resolveTenantId } from "./lib/tenancy.ts";
 import { requireOwner } from "./lib/auth.ts";
-import { verifyAccessRequest } from "./lib/access.ts";
 import { registerPublicRoutes } from "./routes/public.ts";
 import { registerOwnerRoutes } from "./routes/owner.ts";
 import { registerPrivacidadeRoute } from "./routes/privacidade.ts";
@@ -22,8 +21,7 @@ export type Env = {
     FACIN_PIX_NOME?: string;
     FACIN_PIX_CIDADE?: string;
     FACIN_WHATSAPP?: string;
-    CF_ACCESS_TEAM_DOMAIN?: string;
-    CF_ACCESS_AUD?: string;
+    FACIN_SUPORTE_TOKEN?: string;
   };
   Variables: {
     tenantId: string;
@@ -53,9 +51,9 @@ export function createApp(): Hono<Env> {
     await next();
   });
 
-  // O Access protege as páginas /painel*. As APIs do dono exigem o token
-  // da conta (e-mail/senha ou PIN). Sem token, 401. A agenda pública,
-  // o cadastro e o login ficam de fora.
+  // As APIs do dono exigem o token da conta (e-mail/senha ou PIN),
+  // assinado com o segredo do tenant. Sem token, 401. A agenda pública,
+  // o cadastro, o login e a rota do suporte (segredo próprio) ficam de fora.
   const abertos = new Set([
     "/api/health",
     "/api/auth/login",
@@ -66,13 +64,8 @@ export function createApp(): Hono<Env> {
     "/api/auth/status",
   ]);
   app.use("/api/*", async (c, next) => {
-    // O Access protege /painel*. Sem o JWT, não é erro: a API segue
-    // para a conta da oficina. Com JWT, a assinatura ainda é conferida.
-    try {
-      await verifyAccessRequest(c as never);
-    } catch { /* token ausente ou inválido não derruba a request */ }
     const path: string = c.req.path || "";
-    if (path.startsWith("/api/public/") || abertos.has(path)) {
+    if (path.startsWith("/api/public/") || path.startsWith("/api/suporte/") || abertos.has(path)) {
       await next();
       return;
     }

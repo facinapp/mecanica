@@ -1,6 +1,13 @@
 /**
  * Plano, uso do mês e os recursos que o pago destrava.
- * Ativação é registro manual. Não cobra e não chama gateway.
+ *
+ * O plano pago só vem do thelinkpays (assinatura) ou do suporte:
+ *  - POST /api/owner/plano (dono): só volta ao grátis. Pago, equipe,
+ *    avulso, anual e usuário extra respondem 403, com ou sem thelinkpays.
+ *  - POST /api/suporte/plano (suporte): registro manual, protegido pelo
+ *    segredo `FACIN_SUPORTE_TOKEN` no header `x-facin-suporte`. Sem o
+ *    segredo configurado no Worker, a rota fica desligada (503). A oficina
+ *    vem de `?tenant=` ou `x-facin-tenant` e tem de existir.
  */
 import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
@@ -21,6 +28,18 @@ async function exigirPago(tenant: string): Promise<PlanoEstado | null> {
   const estado = await lerPlano(tenant);
   return estado.plano === "pago" ? estado : null;
 }
+
+/** Comparação em tempo constante para o segredo do suporte. */
+function segredoConfere(esperado: string, recebido: string): boolean {
+  const a = new TextEncoder().encode(esperado);
+  const b = new TextEncoder().encode(recebido);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
+  return diff === 0;
+}
+
+const ACOES_PLANO = ["pago", "equipe", "avulso", "anual", "extra", "gratis"] as const;
+type AcaoPlano = typeof ACOES_PLANO[number];
 
 function periodo(c: { req: { query: (name: string) => string | undefined } }, agora = new Date()) {
   const mes = mesOficina(agora);
@@ -45,12 +64,35 @@ export function registerPlanoRoutes(app: Hono): void {
   app.post("/api/owner/plano", async (c) => {
     const body = await c.req.json().catch(() => null) as { acao?: string } | null;
     const acao = body?.acao;
-    const validas = ["pago", "equipe", "avulso", "anual", "extra", "gratis"] as const;
-    if (!acao || !validas.includes(acao as typeof validas[number])) {
+    if (!acao || !ACOES_PLANO.includes(acao as AcaoPlano)) {
       return c.json({ error: "Escolha o que registrar: pago, equipe, avulso, anual, extra ou grátis." }, 400);
     }
-    const estado = await registrarPlanoManual(tenantId(c), acao as typeof validas[number]);
+    // O dono nunca se coloca no pago (nem compra usuário extra) sozinho:
+    // isso vem da assinatura no thelinkpays ou do suporte.
+    if (acao !== "gratis") {
+      return c.json({ error: "O plano pago é assinado pelo thelinkpays. Use o botão Assinar o plano pago ou fale com o suporte." }, 403);
+    }
+    const estado = await registrarPlanoManual(tenantId(c), "gratis");
     return c.json({ ok: true, ...estado, proposta: propostasDoPlano(), aviso_preco: "Registro manual. Sem cobrança automática." });
+  });
+
+  app.post("/api/suporte/plano", async (c) => {
+    const segredo = (c.env as Record<string, unknown> | undefined)?.FACIN_SUPORTE_TOKEN;
+    const esperado = typeof segredo === "string" ? segredo : "";
+    if (!esperado) return c.json({ error: "A ativação manual do plano não está ligada neste ambiente." }, 503);
+    if (!segredoConfere(esperado, c.req.header("x-facin-suporte") ?? "")) {
+      return c.json({ error: "Acesso do suporte inválido." }, 401);
+    }
+    const tenant = tenantId(c as never);
+    const existe = await get<{ tenant_id: string }>("SELECT tenant_id FROM tenants WHERE tenant_id = ?", [tenant]).catch(() => null);
+    if (!existe) return c.json({ error: "Oficina não encontrada." }, 404);
+    const body = await c.req.json().catch(() => null) as { acao?: string } | null;
+    const acao = body?.acao;
+    if (!acao || !ACOES_PLANO.includes(acao as AcaoPlano)) {
+      return c.json({ error: "Escolha o que registrar: pago, equipe, avulso, anual, extra ou grátis." }, 400);
+    }
+    const estado = await registrarPlanoManual(tenant, acao as AcaoPlano);
+    return c.json({ ok: true, ...estado });
   });
 
   app.get("/api/owner/relatorios", async (c) => {
@@ -117,7 +159,7 @@ export function registerPlanoRoutes(app: Hono): void {
     }>(
       `SELECT o.id, o.status, o.scheduled_date, o.start_time,
               c.name as client_name, c.phone, v.plate, m.name as mechanic_name,
-              (SELECT GROUP_CONCAT(s.name, ', ') FROM order_services os JOIN services s ON s.id = os.service_id WHERE os.order_id = o.id AND os.tenant_id = o.tenant_id) as service_names
+              (SELECT GROUP_CONCAT(s.name, ', ') FROM order_services os JOIN services s ON s.id = os.service_id AND s.tenant_id = os.tenant_id WHERE os.order_id = o.id AND os.tenant_id = o.tenant_id) as service_names
        FROM orders o
        LEFT JOIN clients c ON c.id = o.client_id AND c.tenant_id = o.tenant_id
        LEFT JOIN vehicles v ON v.id = o.vehicle_id AND v.tenant_id = o.tenant_id

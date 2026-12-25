@@ -32,7 +32,7 @@ export function PinScreen(props: { onOk: () => void }) {
           </div>
         </div>
         <h1 class="titulo" style="margin-top:28px">Crie o PIN</h1>
-        <p class="lede">De 4 a 6 números. Ele abre o painel no celular e também troca a senha se você esquecer. Só dá para criar uma vez.</p>
+        <p class="lede">De 4 a 8 números. Ele abre o painel no celular e também troca a senha se você esquecer. Só dá para criar uma vez.</p>
         <form onSubmit={criar} class="stack">
           <label>
             <span class="label">PIN</span>
@@ -40,9 +40,9 @@ export function PinScreen(props: { onOk: () => void }) {
               class="field"
               inputMode="numeric"
               autocomplete="off"
-              maxlength={6}
+              maxlength={8}
               value={pin}
-              onInput={(e) => setPin((e.target as HTMLInputElement).value.replace(/\D/g, "").slice(0, 6))}
+              onInput={(e) => setPin((e.target as HTMLInputElement).value.replace(/\D/g, "").slice(0, 8))}
               style="letter-spacing:.4em;font-weight:700;font-size:1.4rem"
             />
           </label>
