@@ -10,7 +10,10 @@
  *      "Qualquer mecânico": o horário vale se ALGUM mecânico livre existir.
  * POST /api/public/agendamentos    cria cliente + veículo (placa) + OS
  *      com status `agendado`; nome + telefone (com DDD) + placa
- *      obrigatórios.
+ *      obrigatórios. Limite de 10 por hora por IP em cada oficina. A OS
+ *      da agenda pública só entra na conta do grátis quando o dono a
+ *      põe em andamento (ver lib/plano.ts): de fora, ninguém gasta a cota.
+ *      Oficina que não existe responde 404 e nada é gravado.
  *
  * Preço nunca é inventado: vem do cadastro do serviço feito pelo dono.
  * Pix, WhatsApp e nome vêm das configurações de CADA oficina. As variáveis
@@ -30,6 +33,7 @@ import { getSettings, resumoHorario, type Settings } from "../lib/settings.ts";
 import { buildHorarios } from "../lib/availability.ts";
 import { createOrder } from "../lib/create-order.ts";
 import { lerPlano } from "../lib/plano.ts";
+import { LIMITE_PUBLICO, ipDoPedido, mensagemBloqueio, tentar } from "../core/limite.ts";
 
 type Env = {
   Bindings: {
@@ -53,15 +57,29 @@ async function tenantDoSlug(slug: string): Promise<string | null> {
   return row?.tenant_id ?? null;
 }
 
-/** slug na query escolhe a oficina da página pública. Sem slug, vale o tenant do pedido. */
+/** A oficina existe (linha em `tenants`) ou é o piloto `default`. */
+async function oficinaExiste(tenant: string): Promise<boolean> {
+  if (tenant === DEFAULT_TENANT) return true;
+  return !!(await get("SELECT tenant_id FROM tenants WHERE tenant_id = ?", [tenant]));
+}
+
+const NAO_ENCONTRADA = "Não encontramos essa oficina.";
+
+/**
+ * slug na query escolhe a oficina da página pública. Sem slug, vale o
+ * tenant do pedido, que tem de existir: um `?tenant=` inventado responde
+ * 404 antes de ler plano ou gravar qualquer linha.
+ */
 async function tenantPublico(c: { req: { query: (name: string) => string | undefined }; env?: Record<string, unknown>; get?: (key: string) => unknown }): Promise<{ tenant: string } | { error: string }> {
   const slug = c.req.query("slug") ?? "";
   if (slug) {
     const tenant = await tenantDoSlug(slug);
-    if (!tenant) return { error: "Não encontramos essa oficina." };
+    if (!tenant) return { error: NAO_ENCONTRADA };
     return { tenant };
   }
-  return { tenant: tenantId(c as never) };
+  const tenant = tenantId(c as never);
+  if (!(await oficinaExiste(tenant))) return { error: NAO_ENCONTRADA };
+  return { tenant };
 }
 
 function whatsappLink(numero: string): string {
@@ -225,11 +243,17 @@ export function registerPublicRoutes(app: Hono<Env>): void {
     let tenant: string;
     if (slug) {
       const achou = await tenantDoSlug(slug);
-      if (!achou) return c.json({ error: "Não encontramos essa oficina." }, 404);
+      if (!achou) return c.json({ error: NAO_ENCONTRADA }, 404);
       tenant = achou;
     } else {
       tenant = tenantId(c);
+      if (!(await oficinaExiste(tenant))) return c.json({ error: NAO_ENCONTRADA }, 404);
     }
+    // Limite por IP em cada oficina (core/limite.ts, conta antes de gravar).
+    // Sem teto global por oficina: ele deixaria qualquer um de fora travar
+    // a agenda de uma oficina.
+    const espera = await tentar([[`pub:${tenant}:${ipDoPedido(c)}`, LIMITE_PUBLICO]]);
+    if (espera > 0) return c.json({ error: mensagemBloqueio(espera) }, 429);
     const result = await createOrder(tenant, {
       nome: String(body.nome ?? ""),
       telefone: String(body.telefone ?? ""),

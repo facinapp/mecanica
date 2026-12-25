@@ -19,6 +19,7 @@ import { Hono } from "hono";
 import { get, query, run } from "../db.ts";
 import { tenantId } from "../lib/tenancy.ts";
 import { createOrder } from "../lib/create-order.ts";
+import { registrarOsCriada } from "../lib/plano.ts";
 import {
   canTransition, isCompletion, isValidFormaPagamento, orderStatusLabel,
   applyStockDecrement, applyStockReturn, summarizeCaixa,
@@ -292,6 +293,11 @@ export function registerOwnerRoutes(app: Hono<Env>): void {
         }
       }
     }
+    // OS que veio da agenda pública entra na conta do mês quando o dono a
+    // aceita (qualquer status que não seja cancelar). `registrarOsCriada`
+    // não soma duas vezes a mesma OS, então a OS do próprio dono, que já
+    // contou ao nascer, não conta de novo.
+    if (to !== "cancelado") await registrarOsCriada(tenant, id);
     const detail = await orderDetail(tenant, id);
     return c.json({ order: detail });
   });

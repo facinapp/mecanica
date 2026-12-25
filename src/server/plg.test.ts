@@ -45,7 +45,9 @@ async function oficina(req: ReturnType<typeof ctx>["req"]) {
   let dia = addDaysISO(hojeOficina(), 6);
   while (weekdayIndex(dia) === 0) dia = addDaysISO(dia, 1);
   const auth = { authorization: `Bearer ${dono.body.token}` };
-  const abrir = (i: number) => req("/api/public/agendamentos", {
+  // OS aberta pelo dono no painel: conta na hora. A da agenda pública só
+  // conta quando o dono a aceita (teste em seguranca.test.ts).
+  const abrir = (i: number) => req("/api/orders", {
     method: "POST",
     body: JSON.stringify({
       slug: dono.body.slug,

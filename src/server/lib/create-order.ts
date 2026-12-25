@@ -135,6 +135,10 @@ export async function createOrder(
     }
   }
 
+  // Plano antes de gravar cliente ou veículo: bloqueado, nada fica órfão.
+  const liberado = await podeAbrirOs(tenant, now);
+  if (!liberado.ok) return liberado;
+
   const phoneDigits = digitsOnly(input.telefone);
   const plate = normalizePlacaBR(input.placa);
 
@@ -170,9 +174,6 @@ export async function createOrder(
     vehicleId = Number(v.lastInsertRowid);
   }
 
-  const liberado = await podeAbrirOs(tenant, now);
-  if (!liberado.ok) return liberado;
-
   const identifier = await nextOrderIdentifier(tenant);
   const inserted = await run(
     `INSERT INTO orders (tenant_id, identifier, client_id, vehicle_id, mechanic_id, status,
@@ -181,7 +182,10 @@ export async function createOrder(
     [tenant, identifier, clientId, vehicleId, mechanic.id, input.data, input.horario, endTime, totalPrice, (input.notes ?? "").trim()],
   );
   const orderId = Number(inserted.lastInsertRowid);
-  await registrarOsCriada(tenant, orderId, now);
+  // OS do dono conta já. A da agenda pública só conta quando o dono a põe
+  // em andamento (PATCH /api/orders/:id/status): pedidos de fora, mesmo
+  // falsos, não gastam a cota do grátis nem travam a oficina.
+  if (!anonimo) await registrarOsCriada(tenant, orderId, now);
   for (const s of ordered) {
     await run(
       "INSERT INTO order_services (tenant_id, order_id, service_id, price, duration) VALUES (?, ?, ?, ?, ?)",
