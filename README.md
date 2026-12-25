@@ -110,17 +110,24 @@ O que o servidor garante (testes em `src/server/seguranca.test.ts`):
   dele (oficina antiga sem linha em `tenants` também): cadastro e troca de
   endereço dão 409 e nada é apagado.
 - Limite de tentativas no D1 (`tentativas_login`), contado antes de conferir
-  numa instrução só (rajada em paralelo não passa) e com bloqueio que dobra
-  a cada vez, até 24 h: PIN por oficina e por IP, senha por e-mail e por IP,
+  numa instrução só (rajada em paralelo não passa), com teto por janela e
+  por dia no login: PIN por oficina e por IP, senha por e-mail e por IP,
   `/api/auth/recuperar` por e-mail, pela oficina do e-mail (mesmo contador
-  do PIN) e por IP, cadastro e ativação por IP, senha atual em `/senha` e na
-  troca de PIN. Bloqueado, 429.
+  do PIN) e por IP, cadastro e ativação por IP (o cadastro conta depois de
+  validar o formulário), senha atual no painel por oficina
+  (`painel:<tenant>`, não trava o login do dono). Bloqueado, 429.
 - Trocar ou recuperar a senha, trocar o PIN e remover um acesso renovam o
   segredo da oficina: todo token antigo para de valer.
-- Criar ou trocar o PIN pede a senha atual; PIN novo tem de 6 a 8 números.
-- Agenda pública: 10 agendamentos por hora por IP em cada oficina; a OS de
-  lá só conta no grátis quando o dono a põe em andamento; `?tenant=` de
-  oficina que não existe responde 404.
+- Criar ou trocar o PIN, criar ou remover acesso pedem a senha da conta
+  principal (a do cadastro); a conta principal não sai. PIN novo tem de 6 a
+  8 números; o PIN antigo de 4 ainda entra até ser trocado.
+- Agenda pública: 30 agendamentos por hora por IP em cada oficina, contados
+  só depois de validar o pedido e conferir o horário; a OS de lá só conta no
+  grátis quando o dono a aceita (e aceitar respeita o limite do plano);
+  `?tenant=` de oficina que não existe responde 404.
+- Corridas: um horário de um mecânico vira uma OS só (INSERT condicional),
+  estoque nunca fica negativo nem volta em dobro, status da OS muda uma vez
+  por clique, troca de endereço vale uma vez mesmo com pedidos simultâneos.
 - CSV de relatórios: célula que começa com `= + - @` vira texto.
 - `/api/auth/recuperar` confere o PIN da oficina dona do e-mail e troca só a
   senha desse e-mail.
